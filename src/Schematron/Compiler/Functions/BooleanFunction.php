@@ -27,25 +27,7 @@ final class BooleanFunction implements XPathFunctionInterface
         }
 
         return sprintf(
-            "( 
-                (is_array(%s) && count(%s) > 0) 
-                || %s instanceof \DOMNode 
-                || (
-                    ! is_array(%s) 
-                    && %s !== null 
-                    && %s !== '' 
-                    && ! ((is_int(%s) || is_float(%s)) && (%s == 0 || %s === NAN))
-                )
-            )",
-            $arguments[0],
-            $arguments[0],
-            $arguments[0],
-            $arguments[0],
-            $arguments[0],
-            $arguments[0],
-            $arguments[0],
-            $arguments[0],
-            $arguments[0],
+            "\\MMNewmedia\\Schematron\\Compiler\\XPathValue::booleanValue(%s)",
             $arguments[0]
         );
     }

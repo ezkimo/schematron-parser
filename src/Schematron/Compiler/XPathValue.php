@@ -43,4 +43,36 @@ final class XPathValue
 
         return (string) $nodes;
     }
+
+    /**
+     * Equivalent of XPath 1.0 boolean() for a value of any XPath type.
+     *
+     * Unlike PHP's boolean cast, a non-empty node-set and the string "0" are
+     * both true. Only an empty node-set, an empty string and null are false.
+     * Numeric zero is false as required by XPath 1.0.
+     */
+    public static function booleanValue(mixed $nodes): bool
+    {
+        if ($nodes instanceof DOMNodeList) {
+            return $nodes->length > 0;
+        }
+
+        if (is_array($nodes)) {
+            return count($nodes) > 0;
+        }
+
+        if ($nodes instanceof DOMNode) {
+            return true;
+        }
+
+        if (is_string($nodes)) {
+            return $nodes !== '';
+        }
+
+        if (is_int($nodes) || is_float($nodes)) {
+            return $nodes != 0 && !is_nan((float) $nodes);
+        }
+
+        return $nodes !== null && $nodes !== false;
+    }
 }

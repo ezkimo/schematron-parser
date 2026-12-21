@@ -87,8 +87,13 @@ final class XPathAstCompiler
                 return "\$xpath->evaluate(\"({$leftXPath}) {$node->operator} ({$rightXPath})\", {$context})";
             }
 
-            $left = $this->compile($node->left, $context);
-            $right = $this->compile($node->right, $context);
+            $isBooleanOperator = in_array($node->operator, ['and', 'or'], true);
+            $left = $isBooleanOperator
+                ? $this->compileBoolean($node->left, $context)
+                : $this->compile($node->left, $context);
+            $right = $isBooleanOperator
+                ? $this->compileBoolean($node->right, $context)
+                : $this->compile($node->right, $context);
 
             $hasDecimal = $this->containsXsDecimal($node->left)
                 || $this->containsXsDecimal($node->right);
@@ -150,6 +155,23 @@ final class XPathAstCompiler
             'Unknown node type: %s', 
             get_class($node)
         ));
+    }
+
+    /**
+     * Compiles an operand used in a boolean context (and, or, not, boolean).
+     * Location paths must produce a node-set so XPathValue::booleanValue()
+     * can apply XPath semantics; all other expressions keep their normal
+     * compilation and are converted when the generated code is evaluated.
+     */
+    protected function compileBoolean(AbstractNode $node, string $context): string
+    {
+        if ($this->isPathTypeNode($node)) {
+            return '\MMNewmedia\Schematron\Compiler\XPathValue::booleanValue('
+                . $this->compileNodeSet($node, $context)
+                . ')';
+        }
+
+        return $this->compile($node, $context);
     }
 
     /**
@@ -330,7 +352,10 @@ final class XPathAstCompiler
         $function = $this->resolveFunction($name);
 
         if ($function !== null) {
-            $arguments = $this->compileFunctionArguments($node, $context, $function);
+            $arguments = in_array($name, ['not', 'boolean'], true)
+                ? $this->compileBooleanFunctionArguments($node, $context)
+                : $this->compileFunctionArguments($node, $context, $function);
+
             return $function->compile($arguments, $context);
         }
 
@@ -362,6 +387,20 @@ final class XPathAstCompiler
             }
 
             $arguments[] = $this->compile($argumentNode, $context);
+        }
+
+        return $arguments;
+    }
+
+    /**
+     * @return string[]
+     */
+    protected function compileBooleanFunctionArguments(FunctionNode $node, string $context): array
+    {
+        $arguments = [];
+
+        foreach ($node->arguments as $argumentNode) {
+            $arguments[] = $this->compileBoolean($argumentNode, $context);
         }
 
         return $arguments;

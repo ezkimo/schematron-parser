@@ -66,9 +66,9 @@ final class XPathAstCompiler
 
     public function compile(AbstractNode $node, string $context): string
     {   
-        $codedbCompiled = $this->tryCompileDocumentCodeList($node, $context);
-        if ($codedbCompiled !== null) {
-            return $codedbCompiled;
+        $operand = $this->compileOperand($node, $context);
+        if ($operand !== null) {
+            return $operand;
         }
 
         if ($node instanceof LiteralNode) {
@@ -159,12 +159,18 @@ final class XPathAstCompiler
 
     /**
      * Compiles an operand used in a boolean context (and, or, not, boolean).
-     * Location paths must produce a node-set so XPathValue::booleanValue()
-     * can apply XPath semantics; all other expressions keep their normal
-     * compilation and are converted when the generated code is evaluated.
+     * Special nodes such as the document() codedb lookup are handled before
+     * the node-set conversion; otherwise location paths must produce a
+     * node-set so XPathValue::booleanValue() can apply XPath semantics. All
+     * other expressions keep their normal compilation.
      */
     protected function compileBoolean(AbstractNode $node, string $context): string
     {
+        $operand = $this->compileOperand($node, $context);
+        if ($operand !== null) {
+            return $operand;
+        }
+
         if ($this->isPathTypeNode($node)) {
             return '\MMNewmedia\Schematron\Compiler\XPathValue::booleanValue('
                 . $this->compileNodeSet($node, $context)
@@ -172,6 +178,16 @@ final class XPathAstCompiler
         }
 
         return $this->compile($node, $context);
+    }
+
+    /**
+     * Shared entry point for node types with a dedicated compilation strategy.
+     * Both compile() and compileBoolean() must apply the same special cases so
+     * a boolean operand cannot bypass them.
+     */
+    protected function compileOperand(AbstractNode $node, string $context): ?string
+    {
+        return $this->tryCompileDocumentCodeList($node, $context);
     }
 
     /**

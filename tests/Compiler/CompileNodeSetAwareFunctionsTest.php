@@ -102,7 +102,7 @@ class CompileNodeSetAwareFunctionsTest extends TestCase
         );
 
         $this->assertStringContainsString('$xpath->evaluate("ram:TaxTotal", $context)', $code);
-        $this->assertStringContainsString('$xpath->evaluate("ram:Amount", $node)', $code);
+        $this->assertStringContainsString('$xpath->evaluate("string(ram:Amount)", $node)', $code);
         $this->assertStringNotContainsString('string(ram:TaxTotal/ram:Amount)', $code);
     }
 }

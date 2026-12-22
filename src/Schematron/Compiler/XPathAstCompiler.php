@@ -393,10 +393,8 @@ final class XPathAstCompiler
                 if ($this->isNodeSetEvaluablePath($argumentNode)) {
                     $xpath = $this->compilePath($argumentNode, $context);
                     $arguments[] = "\$xpath->evaluate(\"{$xpath}\", {$context})";
-                } elseif ($this->containsNonOnePointZeroPredicate($argumentNode)) {
-                    $arguments[] = $this->compileNodeSet($argumentNode, $context);
                 } else {
-                    $arguments[] = $this->compile($argumentNode, $context);
+                    $arguments[] = $this->compileNodeSet($argumentNode, $context);
                 }
 
                 continue;

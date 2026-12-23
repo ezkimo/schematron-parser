@@ -75,6 +75,50 @@ final class CompileQuantifiedExpressionTest extends TestCase
         $this->assertEquals([14.0, 38.0], array_map('floatval', $result));
     }
 
+    public function testForExpressionWithMultipleBindingsReturnsCartesianSequence(): void
+    {
+        [$xpath, $context] = $this->ratesFixture();
+        $php = $this->compiler()->compile(
+            "for \$a in ram:Rate/xs:decimal(.), \$b in ram:Rate/xs:decimal(.) return (\$a + \$b)",
+            '$context'
+        );
+
+        $result = eval('return ' . $php . ';');
+
+        $this->assertEquals([14.0, 26.0, 26.0, 38.0], array_map('floatval', $result));
+    }
+
+    public function testForExpressionAllowsLaterBindingToReferenceEarlierVariable(): void
+    {
+        [$xpath, $context] = $this->ratesFixture();
+        $php = $this->compiler()->compile(
+            "for \$a in ram:Rate/xs:decimal(.), \$b in ram:Rate[xs:decimal(.) > \$a]/xs:decimal(.) return (\$a + \$b)",
+            '$context'
+        );
+
+        $result = eval('return ' . $php . ';');
+
+        $this->assertEquals([26.0], array_map('floatval', $result));
+    }
+
+    public function testEveryExpressionWithMultipleBindingsEvaluatesEveryCombination(): void
+    {
+        [$xpath, $context] = $this->ratesFixture();
+        $compiler = $this->compiler();
+
+        $true = $compiler->compile(
+            "every \$a in ram:Rate/xs:decimal(.), \$b in ram:Rate/xs:decimal(.) satisfies (\$a >= 7 and \$b >= 7)",
+            '$context'
+        );
+        $false = $compiler->compile(
+            "every \$a in ram:Rate/xs:decimal(.), \$b in ram:Rate/xs:decimal(.) satisfies (\$a < \$b)",
+            '$context'
+        );
+
+        $this->assertTrue(eval('return ' . $true . ';'));
+        $this->assertFalse(eval('return ' . $false . ';'));
+    }
+
     public function testUnsupportedQuantifierKeywordIsNotCompiledAsPath(): void
     {
         $this->expectException(RuntimeException::class);

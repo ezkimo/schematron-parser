@@ -49,19 +49,7 @@ class XPathAstParser
         }
 
         $quantifier = array_shift($tokens)['value'];
-
-        $varToken = array_shift($tokens);
-        if (($varToken['type'] ?? null) !== 'VARIABLE') {
-            throw new RuntimeException(sprintf('Expected variable after %s', $quantifier));
-        }
-
-        $inToken = array_shift($tokens);
-        if (($inToken['type'] ?? null) !== 'NAME' || $inToken['value'] !== 'in') {
-            throw new RuntimeException(sprintf('Expected "in" in %s expression', $quantifier));
-        }
-
-        [$inTokens, $tokens] = $this->splitAtKeyword($tokens, 'satisfies');
-        $in = $this->parseSubExpression($inTokens);
+        $bindings = $this->parseBindings($tokens, $quantifier, 'satisfies');
 
         $satisfiesToken = array_shift($tokens);
         if (($satisfiesToken['type'] ?? null) !== 'NAME' || $satisfiesToken['value'] !== 'satisfies') {
@@ -70,7 +58,17 @@ class XPathAstParser
 
         $satisfies = $this->parseExpression($tokens);
 
-        return new \MMNewmedia\Schematron\Ast\QuantifiedNode($quantifier, $varToken['value'], $in, $satisfies);
+        $node = $satisfies;
+        for ($i = count($bindings) - 1; $i >= 0; $i--) {
+            $node = new \MMNewmedia\Schematron\Ast\QuantifiedNode(
+                $quantifier,
+                $bindings[$i]['variable'],
+                $bindings[$i]['in'],
+                $node
+            );
+        }
+
+        return $node;
     }
 
     protected function parseFor(array &$tokens): AbstractNode
@@ -81,19 +79,7 @@ class XPathAstParser
         }
 
         array_shift($tokens); // for
-
-        $varToken = array_shift($tokens);
-        if (($varToken['type'] ?? null) !== 'VARIABLE') {
-            throw new RuntimeException('Expected variable after for');
-        }
-
-        $inToken = array_shift($tokens);
-        if (($inToken['type'] ?? null) !== 'NAME' || $inToken['value'] !== 'in') {
-            throw new RuntimeException('Expected "in" in for expression');
-        }
-
-        [$inTokens, $tokens] = $this->splitAtKeyword($tokens, 'return');
-        $in = $this->parseSubExpression($inTokens);
+        $bindings = $this->parseBindings($tokens, 'for', 'return');
 
         $returnToken = array_shift($tokens);
         if (($returnToken['type'] ?? null) !== 'NAME' || $returnToken['value'] !== 'return') {
@@ -102,14 +88,57 @@ class XPathAstParser
 
         $return = $this->parseExpression($tokens);
 
-        return new \MMNewmedia\Schematron\Ast\ForExpressionNode($varToken['value'], $in, $return);
+        $node = $return;
+        for ($i = count($bindings) - 1; $i >= 0; $i--) {
+            $node = new \MMNewmedia\Schematron\Ast\ForExpressionNode(
+                $bindings[$i]['variable'],
+                $bindings[$i]['in'],
+                $node
+            );
+        }
+
+        return $node;
     }
 
     /**
+     * Parses one or more comma-separated "$var in <expr>" bindings.
+     *
+     * @param array<int, array{type:string,value:string}> $tokens
+     * @return list<array{variable:string,in:AbstractNode}>
+     */
+    protected function parseBindings(array &$tokens, string $keyword, string $terminator): array
+    {
+        $bindings = [];
+
+        do {
+            $varToken = array_shift($tokens);
+            if (($varToken['type'] ?? null) !== 'VARIABLE') {
+                throw new RuntimeException(sprintf('Expected variable after %s', $keyword));
+            }
+
+            $inToken = array_shift($tokens);
+            if (($inToken['type'] ?? null) !== 'NAME' || $inToken['value'] !== 'in') {
+                throw new RuntimeException(sprintf('Expected "in" in %s expression', $keyword));
+            }
+
+            [$inTokens, $tokens] = $this->splitBindingSequence($tokens, $terminator);
+            $bindings[] = [
+                'variable' => $varToken['value'],
+                'in' => $this->parseSubExpression($inTokens),
+            ];
+        } while ($this->nextIsComma($tokens) && array_shift($tokens) !== null);
+
+        return $bindings;
+    }
+
+    /**
+     * Splits tokens at the top-level terminator keyword or comma that ends the
+     * current binding sequence (for multi-binding quantified/for expressions).
+     *
      * @param array<int, array{type:string,value:string}> $tokens
      * @return array{0: array<int, array{type:string,value:string}>, 1: array<int, array{type:string,value:string}>}
      */
-    protected function splitAtKeyword(array $tokens, string $keyword): array
+    protected function splitBindingSequence(array $tokens, string $terminator): array
     {
         $depthParen = 0;
         $depthBracket = 0;
@@ -123,12 +152,21 @@ class XPathAstParser
             if ($type === 'PRED_OPEN') { $depthBracket++; continue; }
             if ($type === 'PRED_CLOSE') { $depthBracket--; continue; }
 
-            if ($depthParen === 0 && $depthBracket === 0 && $type === 'NAME' && $value === $keyword) {
+            if ($depthParen !== 0 || $depthBracket !== 0) {
+                continue;
+            }
+
+            if (($type === 'NAME' && $value === $terminator) || $this->isCommaToken($token)) {
                 return [array_slice($tokens, 0, $index), array_slice($tokens, $index)];
             }
         }
 
         return [$tokens, []];
+    }
+
+    protected function isCommaToken(array $token): bool
+    {
+        return ($token['type'] ?? null) === 'CHAR' && ($token['value'] ?? null) === ',';
     }
 
     protected function parseSubExpression(array $tokens): AbstractNode
@@ -175,11 +213,20 @@ class XPathAstParser
     {
         $node = $this->parseAdditive($tokens);
 
-        while ($this->nextIsComparisonOp($tokens)) {
-            $op = array_shift($tokens); // =, !=, <, >, <=, >=
+        while ($this->nextIsComparisonOp($tokens) || $this->nextIsValueComparisonName($tokens)) {
+            $op = array_shift($tokens); // =, !=, <, >, <=, >=, le, ge, lt, gt, eq, ne
+            $operator = match ($op['value']) {
+                'le' => '<=',
+                'ge' => '>=',
+                'lt' => '<',
+                'gt' => '>',
+                'eq' => '=',
+                'ne' => '!=',
+                default => $op['value'],
+            };
             $right = $this->parseAdditive($tokens);
-            
-            $node = new OperatorNode($op['value'], $node, $right);
+
+            $node = new OperatorNode($operator, $node, $right);
         }
         return $node;
     }
@@ -246,8 +293,17 @@ class XPathAstParser
             return $this->parsePredicates($node, $tokens);
         }
 
-        // Gruppierter Ausdruck: (expression)
+        // Gruppierter Ausdruck: (expression), including quantified/for.
         elseif ($token['type'] === 'CHAR' && $token['value'] === '(') {
+            if ($this->nextIsQuantifierKeyword($tokens)) {
+                $node = $this->parseQuantified($tokens);
+                if (!isset($tokens[0]) || $tokens[0]['type'] !== 'CHAR' || $tokens[0]['value'] !== ')') {
+                    throw new RuntimeException("Missing closing parenthesis");
+                }
+                array_shift($tokens); // ')'
+                return $this->parsePredicates($node, $tokens);
+            }
+
             $node = $this->parseOr($tokens);
 
             while (isset($tokens[0]) && !($tokens[0]['type'] === 'CHAR' && $tokens[0]['value'] === ')')) {
@@ -400,7 +456,9 @@ class XPathAstParser
 
         $args = [];
         while ($this->nextIsCloseParen($tokens) === false) {
-            $args[] = $this->parseOr($tokens);
+            $args[] = $this->nextIsQuantifierKeyword($tokens)
+                ? $this->parseExpression($tokens)
+                : $this->parseOr($tokens);
 
             if ($this->nextIsComma($tokens)) {
                 array_shift($tokens); // ','
@@ -426,6 +484,20 @@ class XPathAstParser
         }
 
         return in_array($tokens[0]['value'], ['=', '!=', '<', '>', '<=', '>='], true);
+    }
+
+    protected function nextIsQuantifierKeyword(array $tokens): bool
+    {
+        return isset($tokens[0])
+            && $tokens[0]['type'] === 'NAME'
+            && in_array($tokens[0]['value'], ['for', 'every', 'some'], true);
+    }
+
+    protected function nextIsValueComparisonName(array $tokens): bool
+    {
+        return isset($tokens[0])
+            && $tokens[0]['type'] === 'NAME'
+            && in_array($tokens[0]['value'], ['le', 'ge', 'lt', 'gt', 'eq', 'ne'], true);
     }
 
     protected function nextIsOpenParen(array $tokens): bool

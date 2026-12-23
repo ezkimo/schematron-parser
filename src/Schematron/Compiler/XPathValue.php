@@ -51,6 +51,28 @@ final class XPathValue
     }
 
     /**
+     * Appends a for-expression result, flattening inner for-expression arrays
+     * so multi-binding `for $a in ..., $b in ... return expr` yields a flat
+     * sequence (XPath 2.0 semantics).
+     *
+     * @param array<int, mixed> $result
+     * @return array<int, mixed>
+     */
+    public static function appendForResult(array $result, mixed $value): array
+    {
+        if (is_array($value)) {
+            foreach ($value as $item) {
+                $result[] = $item;
+            }
+
+            return $result;
+        }
+
+        $result[] = $value;
+        return $result;
+    }
+
+    /**
      * Equivalent of XPath 1.0 string() for a node-set: string value of the
      * first node in document order, or '' for an empty node-set.
      *

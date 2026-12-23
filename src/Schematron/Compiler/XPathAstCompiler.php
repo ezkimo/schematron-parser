@@ -282,7 +282,7 @@ final class XPathAstCompiler
             . "        \$__result = [];\n"
             . "        foreach (({$sequence}) as {$var}) {\n"
             . "            \MMNewmedia\Schematron\Compiler\XPathValue::setVariable({$name}, {$var});\n"
-            . "            \$__result[] = ({$return});\n"
+            . "            \$__result = \MMNewmedia\Schematron\Compiler\XPathValue::appendForResult(\$__result, ({$return}));\n"
             . "        }\n"
             . "        return \$__result;\n"
             . "    } finally {\n"
@@ -692,6 +692,17 @@ final class XPathAstCompiler
     {
         if ($node instanceof PathNode && $node->path === '') {
             return "[{$context}]";
+        }
+
+        if ($node instanceof VariableNode) {
+            $name = var_export($node->name, true);
+            if (in_array($node->name, $this->boundVariables, true)) {
+                return "\\MMNewmedia\\Schematron\\Compiler\\XPathValue::toSequence("
+                    . "\\MMNewmedia\\Schematron\\Compiler\\XPathValue::variable({$name}))";
+            }
+
+            $phpName = '$' . $node->name;
+            return "\\MMNewmedia\\Schematron\\Compiler\\XPathValue::toSequence({$phpName} ?? null)";
         }
 
         if ($this->isNodeSetEvaluablePath($node)) {

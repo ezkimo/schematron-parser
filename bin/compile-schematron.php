@@ -11,7 +11,7 @@ unset($GLOBALS['_composer_autoload_path']);
 use MMNewmedia\Schematron\Console\CompileSchematronCommand;
 use Symfony\Component\Console\Application;
 
-$app = new Application('schematron-parser', '1.0.4');
+$app = new Application('schematron-parser', '1.0.5');
 $app->addCommand(new CompileSchematronCommand());
 $app->setDefaultCommand('compile', true);
 $app->run();

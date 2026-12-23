@@ -8,12 +8,14 @@ use MMNewmedia\Schematron\Ast\AbstractNode;
 use MMNewmedia\Schematron\Ast\AttributeNode;
 use MMNewmedia\Schematron\Ast\AxisNode;
 use MMNewmedia\Schematron\Ast\FunctionNode;
+use MMNewmedia\Schematron\Ast\ForExpressionNode;
 use MMNewmedia\Schematron\Ast\LiteralNode;
 use MMNewmedia\Schematron\Ast\NodeTestNode;
 use MMNewmedia\Schematron\Ast\OperatorNode;
 use MMNewmedia\Schematron\Ast\PathNode;
 use MMNewmedia\Schematron\Ast\PathOperatorNode;
 use MMNewmedia\Schematron\Ast\PredicateNode;
+use MMNewmedia\Schematron\Ast\QuantifiedNode;
 use MMNewmedia\Schematron\Ast\VariableNode;
 use MMNewmedia\Schematron\Ast\XPathTokenizer;
 use RuntimeException;
@@ -27,7 +29,116 @@ class XPathAstParser
     public function parse(string $expression): AbstractNode
     {
         $tokens = $this->tokenizer->tokenize($expression);
-        return $this->parseOr($tokens);
+        $node = $this->parseExpression($tokens);
+        if (count($tokens) > 0) {
+            throw new RuntimeException(sprintf('Unexpected token: %s', $tokens[0]['value'] ?? $tokens[0]['type']));
+        }
+        return $node;
+    }
+
+    protected function parseExpression(array &$tokens): AbstractNode
+    {
+        return $this->parseQuantified($tokens);
+    }
+
+    protected function parseQuantified(array &$tokens): AbstractNode
+    {
+        $token = $tokens[0] ?? null;
+        if ($token === null || $token['type'] !== 'NAME' || !in_array($token['value'], ['every', 'some'], true)) {
+            return $this->parseFor($tokens);
+        }
+
+        $quantifier = array_shift($tokens)['value'];
+
+        $varToken = array_shift($tokens);
+        if (($varToken['type'] ?? null) !== 'VARIABLE') {
+            throw new RuntimeException(sprintf('Expected variable after %s', $quantifier));
+        }
+
+        $inToken = array_shift($tokens);
+        if (($inToken['type'] ?? null) !== 'NAME' || $inToken['value'] !== 'in') {
+            throw new RuntimeException(sprintf('Expected "in" in %s expression', $quantifier));
+        }
+
+        [$inTokens, $tokens] = $this->splitAtKeyword($tokens, 'satisfies');
+        $in = $this->parseSubExpression($inTokens);
+
+        $satisfiesToken = array_shift($tokens);
+        if (($satisfiesToken['type'] ?? null) !== 'NAME' || $satisfiesToken['value'] !== 'satisfies') {
+            throw new RuntimeException(sprintf('Expected "satisfies" in %s expression', $quantifier));
+        }
+
+        $satisfies = $this->parseExpression($tokens);
+
+        return new \MMNewmedia\Schematron\Ast\QuantifiedNode($quantifier, $varToken['value'], $in, $satisfies);
+    }
+
+    protected function parseFor(array &$tokens): AbstractNode
+    {
+        $token = $tokens[0] ?? null;
+        if ($token === null || $token['type'] !== 'NAME' || $token['value'] !== 'for') {
+            return $this->parseOr($tokens);
+        }
+
+        array_shift($tokens); // for
+
+        $varToken = array_shift($tokens);
+        if (($varToken['type'] ?? null) !== 'VARIABLE') {
+            throw new RuntimeException('Expected variable after for');
+        }
+
+        $inToken = array_shift($tokens);
+        if (($inToken['type'] ?? null) !== 'NAME' || $inToken['value'] !== 'in') {
+            throw new RuntimeException('Expected "in" in for expression');
+        }
+
+        [$inTokens, $tokens] = $this->splitAtKeyword($tokens, 'return');
+        $in = $this->parseSubExpression($inTokens);
+
+        $returnToken = array_shift($tokens);
+        if (($returnToken['type'] ?? null) !== 'NAME' || $returnToken['value'] !== 'return') {
+            throw new RuntimeException('Expected "return" in for expression');
+        }
+
+        $return = $this->parseExpression($tokens);
+
+        return new \MMNewmedia\Schematron\Ast\ForExpressionNode($varToken['value'], $in, $return);
+    }
+
+    /**
+     * @param array<int, array{type:string,value:string}> $tokens
+     * @return array{0: array<int, array{type:string,value:string}>, 1: array<int, array{type:string,value:string}>}
+     */
+    protected function splitAtKeyword(array $tokens, string $keyword): array
+    {
+        $depthParen = 0;
+        $depthBracket = 0;
+
+        foreach ($tokens as $index => $token) {
+            $type = $token['type'] ?? null;
+            $value = $token['value'] ?? null;
+
+            if ($type === 'CHAR' && $value === '(') { $depthParen++; continue; }
+            if ($type === 'CHAR' && $value === ')') { $depthParen--; continue; }
+            if ($type === 'PRED_OPEN') { $depthBracket++; continue; }
+            if ($type === 'PRED_CLOSE') { $depthBracket--; continue; }
+
+            if ($depthParen === 0 && $depthBracket === 0 && $type === 'NAME' && $value === $keyword) {
+                return [array_slice($tokens, 0, $index), array_slice($tokens, $index)];
+            }
+        }
+
+        return [$tokens, []];
+    }
+
+    protected function parseSubExpression(array $tokens): AbstractNode
+    {
+        $node = $this->parseExpression($tokens);
+        if (count($tokens) > 0) {
+            throw new RuntimeException(sprintf('Unexpected token: %s', $tokens[0]['value'] ?? $tokens[0]['type']));
+        }
+
+        return $node;
     }
 
     // ─────────────────────────────────────────────

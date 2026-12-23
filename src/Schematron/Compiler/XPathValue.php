@@ -75,4 +75,34 @@ final class XPathValue
 
         return $nodes !== null && $nodes !== false;
     }
+
+    /**
+     * Normalizes a value into an iterable sequence for XPath for/quantified expressions.
+     *
+     * @return array<int, mixed>
+     */
+    public static function toSequence(mixed $value): array
+    {
+        if ($value instanceof \DOMNodeList) {
+            $items = [];
+            foreach ($value as $node) {
+                $items[] = $node;
+            }
+            return $items;
+        }
+
+        if (is_array($value)) {
+            return array_values($value);
+        }
+
+        if ($value instanceof \DOMNode) {
+            return [$value];
+        }
+
+        if ($value === null || $value === '') {
+            return [];
+        }
+
+        return [$value];
+    }
 }

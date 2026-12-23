@@ -8,12 +8,14 @@ use MMNewmedia\Schematron\Ast\AbstractNode;
 use MMNewmedia\Schematron\Ast\AttributeNode;
 use MMNewmedia\Schematron\Ast\AxisNode;
 use MMNewmedia\Schematron\Ast\FunctionNode;
+use MMNewmedia\Schematron\Ast\ForExpressionNode;
 use MMNewmedia\Schematron\Ast\LiteralNode;
 use MMNewmedia\Schematron\Ast\NodeTestNode;
 use MMNewmedia\Schematron\Ast\OperatorNode;
 use MMNewmedia\Schematron\Ast\PathNode;
 use MMNewmedia\Schematron\Ast\PathOperatorNode;
 use MMNewmedia\Schematron\Ast\PredicateNode;
+use MMNewmedia\Schematron\Ast\QuantifiedNode;
 use MMNewmedia\Schematron\Ast\VariableNode;
 use MMNewmedia\Schematron\Compiler\Functions\NodeSetAwareFunctionInterface;
 use MMNewmedia\Schematron\Compiler\Functions\XPathFunctionInterface;
@@ -132,6 +134,14 @@ final class XPathAstCompiler
             return "(is_array({$phpName}) ? \MMNewmedia\Schematron\Compiler\XPathValue::stringValue({$phpName}) : ({$phpName} ?? ''))";
         }
 
+        if ($node instanceof QuantifiedNode) {
+            return $this->compileQuantified($node, $context);
+        }
+
+        if ($node instanceof ForExpressionNode) {
+            return $this->compileForExpression($node, $context);
+        }
+
         if ($node instanceof PathOperatorNode) {
             return $this->compilePathOperator($node, $context);
         }
@@ -143,6 +153,9 @@ final class XPathAstCompiler
             $node instanceof AttributeNode ||
             $node instanceof NodeTestNode
         ) {
+            if ($node instanceof PathNode && in_array($node->path, ['every', 'some', 'for', 'satisfies', 'return', 'in'], true)) {
+                throw new RuntimeException(sprintf('Unsupported XPath expression keyword: %s', $node->path));
+            }
             if (!$this->isNodeSetEvaluablePath($node)) {
                 return "\MMNewmedia\Schematron\Compiler\XPathValue::stringValue({$this->compileNodeSet($node, $context)})";
             }
@@ -188,6 +201,63 @@ final class XPathAstCompiler
     protected function compileOperand(AbstractNode $node, string $context): ?string
     {
         return $this->tryCompileDocumentCodeList($node, $context);
+    }
+
+    protected function compileQuantified(QuantifiedNode $node, string $context): string
+    {
+        $sequence = $this->compileSequence($node->in, $context);
+        $var = '$' . $node->variable;
+        $satisfies = $this->compile($node->satisfies, $context);
+
+        if ($node->quantifier === 'every') {
+            return "(function() use ({$context}, \$xpath) {\n"
+                . "    {$var} = null;\n"
+                . "    foreach (({$sequence}) as {$var}) {\n"
+                . "        if (!({$satisfies})) {\n"
+                . "            return false;\n"
+                . "        }\n"
+                . "    }\n"
+                . "    return true;\n"
+                . "})()";
+        }
+
+        // some
+        return "(function() use ({$context}, \$xpath) {\n"
+            . "    {$var} = null;\n"
+            . "    foreach (({$sequence}) as {$var}) {\n"
+            . "        if (({$satisfies})) {\n"
+            . "            return true;\n"
+            . "        }\n"
+            . "    }\n"
+            . "    return false;\n"
+            . "})()";
+    }
+
+    protected function compileForExpression(ForExpressionNode $node, string $context): string
+    {
+        $sequence = $this->compileSequence($node->in, $context);
+        $var = '$' . $node->variable;
+        $return = $this->compile($node->return, $context);
+
+        return "(function() use ({$context}, \$xpath) {\n"
+            . "    {$var} = null;\n"
+            . "    \$__result = [];\n"
+            . "    foreach (({$sequence}) as {$var}) {\n"
+            . "        \$__result[] = ({$return});\n"
+            . "    }\n"
+            . "    return \$__result;\n"
+            . "})()";
+    }
+
+    protected function compileSequence(AbstractNode $node, string $context): string
+    {
+        if ($this->isPathTypeNode($node)) {
+            $nodes = $this->compileNodeSet($node, $context);
+            return "\\MMNewmedia\\Schematron\\Compiler\\XPathValue::toSequence({$nodes})";
+        }
+
+        $compiled = $this->compile($node, $context);
+        return "\\MMNewmedia\\Schematron\\Compiler\\XPathValue::toSequence({$compiled})";
     }
 
     /**

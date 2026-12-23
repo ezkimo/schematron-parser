@@ -9,14 +9,59 @@ use DOMNodeList;
 
 final class XPathValue
 {
+    /** @var list<array<string, mixed>> Stack of bound quantified/for variable frames */
+    private static array $variableFrames = [];
+
+    /**
+     * Pushes a new variable scope for a quantified or for expression.
+     */
+    public static function pushVariable(string $name, mixed $value): void
+    {
+        self::$variableFrames[] = [$name => $value];
+    }
+
+    /**
+     * Updates the variable bound by the innermost scope of the given name.
+     */
+    public static function setVariable(string $name, mixed $value): void
+    {
+        if (self::$variableFrames !== []) {
+            self::$variableFrames[array_key_last(self::$variableFrames)][$name] = $value;
+        }
+    }
+
+    public static function popVariable(): void
+    {
+        array_pop(self::$variableFrames);
+    }
+
+    /**
+     * Returns the value of the nearest bound variable with the given name,
+     * or null when no such variable is in scope.
+     */
+    public static function variable(string $name): mixed
+    {
+        for ($i = count(self::$variableFrames) - 1; $i >= 0; $i--) {
+            if (array_key_exists($name, self::$variableFrames[$i])) {
+                return self::$variableFrames[$i][$name];
+            }
+        }
+
+        return null;
+    }
+
     /**
      * Equivalent of XPath 1.0 string() for a node-set: string value of the
      * first node in document order, or '' for an empty node-set.
      *
-     * @param DOMNodeList<DOMNode>|array<int, DOMNode|scalar>|scalar|null $nodes
+     * @param DOMNode|DOMNodeList<DOMNode>|array<int, DOMNode|scalar>|scalar|null $nodes
      */
     public static function stringValue(mixed $nodes): string
     {
+        if ($nodes instanceof DOMNode) {
+            return $nodes->textContent;
+        }
+
         if ($nodes instanceof DOMNodeList) {
             foreach ($nodes as $node) {
                 return $node->textContent;

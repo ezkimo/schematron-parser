@@ -29,10 +29,10 @@ final class SubstringBeforeFunction implements XPathFunctionInterface
         [ $haystack, $needle ] = $arguments;
 
         return <<<PHP
-        (function() use (\$xpath, {$context}) {
-            \$pos = strpos({$haystack}, {$needle});
-            return \$pos === false ? '' : substr({$haystack}, 0, \$pos);
-        })()
+        (function(\$haystack, \$needle) {
+            \$pos = strpos(\$haystack, \$needle);
+            return \$pos === false ? '' : substr(\$haystack, 0, \$pos);
+        })({$haystack}, {$needle})
         PHP;
     }
 }

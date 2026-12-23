@@ -18,6 +18,6 @@ final class NumberFunction implements XPathFunctionInterface
     public function compile(array $arguments, string $context): string
     {
         $expression = $arguments[0] ?? $context;
-        return sprintf("floatval(%s)", $expression);
+        return sprintf('\MMNewmedia\Schematron\Compiler\XPathValue::number(%s)', $expression);
     }
 }

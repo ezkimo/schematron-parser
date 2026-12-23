@@ -26,10 +26,7 @@ final class RoundFunction implements XPathFunctionInterface
             ));
         }
 
-        if ($argumentCount === 1) {
-            return sprintf('round((float) %s)', $arguments[0]);
-        }
-
-        return sprintf('round((float) %s, (int) (%s))', $arguments[0], $arguments[1]);
+        $precision = $argumentCount === 1 ? '0' : '(int) \MMNewmedia\Schematron\Compiler\XPathValue::number(' . $arguments[1] . ')';
+        return '\MMNewmedia\Schematron\Compiler\XPathValue::roundNumber(' . $arguments[0] . ', ' . $precision . ')';
     }
 }

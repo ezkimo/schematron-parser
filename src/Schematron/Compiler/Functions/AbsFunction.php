@@ -26,9 +26,6 @@ final class AbsFunction implements XPathFunctionInterface
             ));
         }
 
-        return sprintf(
-            'abs((float) %s)',
-            $arguments[0]
-        );
+        return '\MMNewmedia\Schematron\Compiler\XPathValue::numericFunction(' . $arguments[0] . ", 'abs')";
     }
 }

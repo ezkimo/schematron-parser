@@ -16,9 +16,12 @@ use MMNewmedia\Schematron\Ast\PathNode;
 use MMNewmedia\Schematron\Ast\PathOperatorNode;
 use MMNewmedia\Schematron\Ast\PredicateNode;
 use MMNewmedia\Schematron\Ast\QuantifiedNode;
+use MMNewmedia\Schematron\Ast\SequenceNode;
 use MMNewmedia\Schematron\Ast\VariableNode;
 use MMNewmedia\Schematron\Compiler\Functions\NodeSetAwareFunctionInterface;
 use MMNewmedia\Schematron\Compiler\Functions\XPathFunctionInterface;
+use MMNewmedia\Schematron\Compiler\Functions\CastableAsFunction;
+use Closure;
 use ReflectionClass;
 use RuntimeException;
 
@@ -64,23 +67,82 @@ final class XPathAstCompiler
     /** @var list<string> Names of variables bound by enclosing quantified/for expressions */
     private array $boundVariables = [];
 
+    /** @var array<string, Closure(list<AbstractNode>, string, self): string> */
+    private array $userFunctions = [];
+
+    /** @var array<string, Closure(list<AbstractNode>, string, self): string> */
+    private array $decimalUserFunctions = [];
+
+    /** @var array<string, string> XPath variable name to PHP expression */
+    private array $variableBindings = [];
+
     /** @param class-string<XPathFunctionInterface>[] $functions */
     public function __construct(
         protected readonly array $functions
     ) {}
 
     public function compile(AbstractNode $node, string $context): string
-    {   
+    {
+        $expression = $this->compileRaw($node, $context);
+        if ($node instanceof FunctionNode && $node->name === 'xs:integer') {
+            return '(function ($value) { return $value instanceof \\Brick\\Math\\BigDecimal ? (string) $value : $value; })('
+                . $expression . ')';
+        }
+        if ($node instanceof ForExpressionNode || $node instanceof SequenceNode || $node instanceof VariableNode
+            || ($node instanceof LiteralNode && $node->isNumeric && str_contains($node->value, '.'))
+            || ($node instanceof OperatorNode && in_array($node->operator, ['+', '-', '*', 'div', 'mod'], true))
+            || ($node instanceof FunctionNode && (in_array($node->name, ['xs:decimal', 'sum', 'avg', 'min', 'max', 'round', 'abs', 'floor', 'ceiling', 'if'], true)
+                || isset($this->decimalUserFunctions[$node->name])))
+        ) {
+            return '\MMNewmedia\Schematron\Compiler\XPathValue::externalValue(' . $expression . ')';
+        }
+        return $expression;
+    }
+
+    private function compileRaw(AbstractNode $node, string $context): string
+    {
         $operand = $this->compileOperand($node, $context);
         if ($operand !== null) {
             return $operand;
         }
 
         if ($node instanceof LiteralNode) {
-            return is_numeric($node->value) ? $node->value : "'" . $node->value . "'";
+            if ($node->isNumeric && str_contains($node->value, '.')) {
+                return '\MMNewmedia\Schematron\Compiler\XPathDecimal::of(' . var_export($node->value, true) . ')';
+            }
+            return $this->compileLiteral($node);
+        }
+
+        if ($node instanceof SequenceNode) {
+            $items = array_map(
+                fn(AbstractNode $item): string => $this->compileValue($item, $context),
+                $node->items,
+            );
+            return '\MMNewmedia\Schematron\Compiler\XPathValue::sequence([' . implode(', ', $items) . '])';
         }
 
         if ($node instanceof OperatorNode) {
+            if ($node->operator === '|') {
+                return $this->compileNodeSet($node, $context);
+            }
+
+            if ($node->operator === 'to') {
+                return '\MMNewmedia\Schematron\Compiler\XPathValue::integerRange('
+                    . $this->compileRaw($node->left, $context) . ', '
+                    . $this->compileRaw($node->right, $context) . ')';
+            }
+
+            if (in_array($node->operator, ['=', '!='], true)
+                && ($node->left instanceof SequenceNode || $node->right instanceof SequenceNode
+                    || $node->left instanceof VariableNode || $node->right instanceof VariableNode
+                    || $this->isBooleanPathComparison($node))
+            ) {
+                $left = $this->compileValue($node->left, $context);
+                $right = $this->compileValue($node->right, $context);
+                return '\MMNewmedia\Schematron\Compiler\XPathValue::generalComparison('
+                    . $left . ', ' . $right . ', ' . var_export($node->operator, true) . ')';
+            }
+
             if (
                 in_array($node->operator, ['=', '!='], true)
                 && $this->isNodesetEvaluableOperand($node->left)
@@ -93,34 +155,22 @@ final class XPathAstCompiler
             }
 
             $isBooleanOperator = in_array($node->operator, ['and', 'or'], true);
+            $isComparison = in_array($node->operator, ['=', '!=', '>', '<', '>=', '<='], true);
             $left = $isBooleanOperator
                 ? $this->compileBoolean($node->left, $context)
-                : $this->compile($node->left, $context);
+                : ($isComparison ? $this->compileValue($node->left, $context) : $this->compileRaw($node->left, $context));
             $right = $isBooleanOperator
                 ? $this->compileBoolean($node->right, $context)
-                : $this->compile($node->right, $context);
-
-            $hasDecimal = $this->containsXsDecimal($node->left)
-                || $this->containsXsDecimal($node->right);
+                : ($isComparison ? $this->compileValue($node->right, $context) : $this->compileRaw($node->right, $context));
 
             return match ($node->operator) {
                 'and'   => "({$left}) && ({$right})",
                 'or'    => "({$left}) || ({$right})",
-                '='     => $hasDecimal
-                    ? "round((float) ({$left}) * 100) / 100 == round((float) ({$right}) * 100) / 100"
-                    : "({$left}) == ({$right})",
-                '!='    => $hasDecimal
-                    ? "round((float) ({$left}) * 100) / 100 != round((float) ({$right}) * 100) / 100"
-                    : "({$left}) != ({$right})",
-                '>'     => "({$left}) > ({$right})",
-                '<'     => "({$left}) < ({$right})",
-                '>='    => "({$left}) >= ({$right})",
-                '<='    => "({$left}) <= ({$right})",
-                '+'     => "(float) ({$left}) + (float) ({$right})",
-                '-'     => "(float) ({$left}) - (float) ({$right})",
-                '*'     => "(float) ({$left}) * (float) ({$right})",
-                'div'   => "(float) ({$left}) / (float) ({$right})",
-                'mod'   => "(float) ({$left}) % (float) ({$right})",
+                '=', '!=', '>', '<', '>=', '<=' => '\MMNewmedia\Schematron\Compiler\XPathValue::generalComparison('
+                    . $left . ', ' . $right . ', ' . var_export($node->operator, true) . ')',
+                '+', '-', '*', 'div' => '\MMNewmedia\Schematron\Compiler\XPathValue::arithmetic('
+                    . $left . ', ' . $right . ', ' . var_export($node->operator, true) . ')',
+                'mod'   => "\MMNewmedia\Schematron\Compiler\XPathValue::modulo({$left}, {$right})",
                 default => throw new RuntimeException(sprintf(
                     "Unknown operator %s",
                     $node->operator
@@ -134,15 +184,18 @@ final class XPathAstCompiler
 
         if ($node instanceof VariableNode) {
             $name = var_export($node->name, true);
+            if (isset($this->variableBindings[$node->name])) {
+                return $this->variableBindings[$node->name];
+            }
 
             if (in_array($node->name, $this->boundVariables, true)) {
-                return "\MMNewmedia\Schematron\Compiler\XPathValue::stringValue("
+                return "\MMNewmedia\Schematron\Compiler\XPathValue::scalarValue("
                     . "\MMNewmedia\Schematron\Compiler\XPathValue::variable({$name}))";
             }
 
             // Schematron <let> variables are compiled as PHP locals in the rule scope.
-            $phpName = '$' . $node->name;
-            return "(is_array({$phpName}) ? \MMNewmedia\Schematron\Compiler\XPathValue::stringValue({$phpName}) : ({$phpName} ?? ''))";
+            $phpName = XPathVariableName::toPhp($node->name);
+            return "((is_array({$phpName}) || {$phpName} instanceof \DOMNodeList || {$phpName} instanceof \DOMNode) ? \MMNewmedia\Schematron\Compiler\XPathValue::stringValue({$phpName}) : ({$phpName} ?? ''))";
         }
 
         if ($node instanceof QuantifiedNode) {
@@ -188,7 +241,7 @@ final class XPathAstCompiler
      * node-set so XPathValue::booleanValue() can apply XPath semantics. All
      * other expressions keep their normal compilation.
      */
-    protected function compileBoolean(AbstractNode $node, string $context): string
+    public function compileBoolean(AbstractNode $node, string $context): string
     {
         $operand = $this->compileOperand($node, $context);
         if ($operand !== null) {
@@ -201,7 +254,37 @@ final class XPathAstCompiler
                 . ')';
         }
 
-        return $this->compile($node, $context);
+        if ($node instanceof VariableNode) {
+            if (isset($this->variableBindings[$node->name])) {
+                $value = $this->variableBindings[$node->name];
+            } elseif (in_array($node->name, $this->boundVariables, true)) {
+                $value = '\MMNewmedia\Schematron\Compiler\XPathValue::variable('
+                    . var_export($node->name, true) . ')';
+            } else {
+                $value = '(' . XPathVariableName::toPhp($node->name) . " ?? null)";
+            }
+        } else {
+            $value = $this->compileRaw($node, $context);
+        }
+
+        return '\MMNewmedia\Schematron\Compiler\XPathValue::booleanValue(' . $value . ')';
+    }
+
+    public function compileValue(AbstractNode $node, string $context): string
+    {
+        if ($node instanceof VariableNode) {
+            if (isset($this->variableBindings[$node->name])) {
+                return $this->variableBindings[$node->name];
+            }
+            if (in_array($node->name, $this->boundVariables, true)) {
+                return '\MMNewmedia\Schematron\Compiler\XPathValue::variable(' . var_export($node->name, true) . ')';
+            }
+            return '(' . XPathVariableName::toPhp($node->name) . ' ?? null)';
+        }
+
+        return $this->isPathTypeNode($node)
+            ? $this->compileNodeSet($node, $context)
+            : $this->compileRaw($node, $context);
     }
 
     /**
@@ -217,12 +300,12 @@ final class XPathAstCompiler
     protected function compileQuantified(QuantifiedNode $node, string $context): string
     {
         $sequence = $this->compileSequence($node->in, $context);
-        $var = '$' . $node->variable;
+        $var = XPathVariableName::toPhp($node->variable);
         $name = var_export($node->variable, true);
         $previousVariables = $this->boundVariables;
         $this->boundVariables[] = $node->variable;
         try {
-            $satisfies = $this->compile($node->satisfies, $context);
+            $satisfies = $this->compileBoolean($node->satisfies, $context);
         } finally {
             $this->boundVariables = $previousVariables;
         }
@@ -231,8 +314,9 @@ final class XPathAstCompiler
             . "    try {\n"
             . "        ";
 
+        $captures = $this->closureCaptures([$node], [$context, '$xpath']);
         if ($node->quantifier === 'every') {
-            return "(function() use ({$context}, \$xpath) {\n"
+            return "(function(){$captures} {\n"
                 . "    {$bind}"
                 . "    foreach (({$sequence}) as {$var}) {\n"
                 . "        \MMNewmedia\Schematron\Compiler\XPathValue::setVariable({$name}, {$var});\n"
@@ -248,7 +332,7 @@ final class XPathAstCompiler
         }
 
         // some
-        return "(function() use ({$context}, \$xpath) {\n"
+        return "(function(){$captures} {\n"
             . "    {$bind}"
             . "    foreach (({$sequence}) as {$var}) {\n"
             . "        \MMNewmedia\Schematron\Compiler\XPathValue::setVariable({$name}, {$var});\n"
@@ -266,17 +350,18 @@ final class XPathAstCompiler
     protected function compileForExpression(ForExpressionNode $node, string $context): string
     {
         $sequence = $this->compileSequence($node->in, $context);
-        $var = '$' . $node->variable;
+        $var = XPathVariableName::toPhp($node->variable);
         $name = var_export($node->variable, true);
         $previousVariables = $this->boundVariables;
         $this->boundVariables[] = $node->variable;
         try {
-            $return = $this->compile($node->return, $context);
+            $return = $this->compileValue($node->return, $context);
         } finally {
             $this->boundVariables = $previousVariables;
         }
 
-        return "(function() use ({$context}, \$xpath) {\n"
+        $captures = $this->closureCaptures([$node], [$context, '$xpath']);
+        return "(function(){$captures} {\n"
             . "    \MMNewmedia\Schematron\Compiler\XPathValue::pushVariable({$name}, null);\n"
             . "    try {\n"
             . "        \$__result = [];\n"
@@ -298,8 +383,68 @@ final class XPathAstCompiler
             return "\\MMNewmedia\\Schematron\\Compiler\\XPathValue::toSequence({$nodes})";
         }
 
-        $compiled = $this->compile($node, $context);
+        $compiled = $this->compileValue($node, $context);
         return "\\MMNewmedia\\Schematron\\Compiler\\XPathValue::toSequence({$compiled})";
+    }
+
+    /**
+     * @param list<AbstractNode> $nodes
+     * @param list<string> $initial
+     */
+    private function closureCaptures(array $nodes, array $initial = []): string
+    {
+        $captures = array_fill_keys($initial, true);
+        $visit = function (AbstractNode $node, array $bound) use (&$visit, &$captures): void {
+            if ($node instanceof VariableNode) {
+                if (!in_array($node->name, $bound, true)) {
+                    $binding = $this->variableBindings[$node->name] ?? XPathVariableName::toPhp($node->name);
+                    if (preg_match_all('/\$[A-Za-z_][A-Za-z0-9_]*/', $binding, $matches)) {
+                        foreach ($matches[0] as $variable) {
+                            $captures[$variable] = true;
+                        }
+                    }
+                }
+                return;
+            }
+
+            if ($node instanceof SequenceNode) {
+                foreach ($node->items as $item) {
+                    $visit($item, $bound);
+                }
+                return;
+            }
+
+            if ($node instanceof QuantifiedNode || $node instanceof ForExpressionNode) {
+                $visit($node->in, $bound);
+                $bound[] = $node->variable;
+                $visit($node instanceof QuantifiedNode ? $node->satisfies : $node->return, $bound);
+                return;
+            }
+
+            if ($node instanceof FunctionNode) {
+                if (isset($this->userFunctions[$node->name])) {
+                    $captures['$__xslFunctions'] = true;
+                }
+                foreach ($node->arguments as $argument) {
+                    $visit($argument, $bound);
+                }
+                return;
+            }
+
+            if ($node instanceof OperatorNode || $node instanceof PathOperatorNode) {
+                $visit($node->left, $bound);
+                $visit($node->right, $bound);
+            } elseif ($node instanceof PredicateNode) {
+                $visit($node->path, $bound);
+                $visit($node->predicate, $bound);
+            }
+        };
+
+        foreach ($nodes as $node) {
+            $visit($node, $this->boundVariables);
+        }
+
+        return $captures === [] ? '' : ' use (' . implode(', ', array_keys($captures)) . ')';
     }
 
     /**
@@ -355,7 +500,7 @@ final class XPathAstCompiler
         }
 
         $filename = $bottom->arguments[0]->value;
-        $valuePhp = $this->compile($valueExpr, $context);
+        $valuePhp = $this->compileRaw($valueExpr, $context);
 
         return sprintf(
             '\\MMNewmedia\\Schematron\\Compiler\\CodedbCodeList::has(%s, %d, %s)',
@@ -402,7 +547,7 @@ final class XPathAstCompiler
             || !$node->predicate->left instanceof AttributeNode
             || $node->predicate->left->name !== $attr
             || !$node->predicate->right instanceof LiteralNode
-            || !is_numeric($node->predicate->right->value)
+            || !$node->predicate->right->isNumeric
         ) {
             return null;
         }
@@ -485,12 +630,42 @@ final class XPathAstCompiler
     protected function compileFunction(FunctionNode $node, string $context): string
     {
         $name = $node->name;
+        if ($name === 'xs:boolean') {
+            if (count($node->arguments) !== 1) {
+                throw new RuntimeException('xs:boolean expects exactly one argument');
+            }
+            return '\MMNewmedia\Schematron\Compiler\XPathValue::castBoolean('
+                . $this->compileRaw($node->arguments[0], $context) . ')';
+        }
         $function = $this->resolveFunction($name);
 
+        if ($function === null && isset($this->userFunctions[$name])) {
+            return ($this->userFunctions[$name])($node->arguments, $context, $this);
+        }
+
         if ($function !== null) {
-            $arguments = in_array($name, ['not', 'boolean'], true)
-                ? $this->compileBooleanFunctionArguments($node, $context)
-                : $this->compileFunctionArguments($node, $context, $function);
+            if ($name === 'if') {
+                if (count($node->arguments) !== 3) {
+                    throw new RuntimeException(sprintf(
+                        "if expects exactly three arguments, received: %s",
+                        count($node->arguments)
+                    ));
+                }
+
+                $arguments = [
+                    $this->compileBoolean($node->arguments[0], $context),
+                    $this->compileValue($node->arguments[1], $context),
+                    $this->compileValue($node->arguments[2], $context),
+                ];
+            } elseif (in_array($name, ['not', 'boolean'], true)) {
+                $arguments = $this->compileBooleanFunctionArguments($node, $context);
+            } else {
+                $arguments = $this->compileFunctionArguments($node, $context, $function);
+            }
+
+            if ($function instanceof CastableAsFunction) {
+                return $function->compileForType($name, $arguments, $context);
+            }
 
             return $function->compile($arguments, $context);
         }
@@ -501,11 +676,102 @@ final class XPathAstCompiler
         ));
     }
 
+    /**
+     * @param callable(list<AbstractNode>, string, self): string $compiler
+     */
+    public function registerUserFunction(string $name, callable $compiler): void
+    {
+        $this->userFunctions[$name] = Closure::fromCallable($compiler);
+        unset($this->decimalUserFunctions[$name]);
+    }
+
+    public function clearUserFunctions(): void
+    {
+        $this->userFunctions = [];
+        $this->decimalUserFunctions = [];
+    }
+
+    /** @param callable(list<AbstractNode>, string, self): string $compiler */
+    public function registerDecimalUserFunction(string $name, callable $compiler): void
+    {
+        $this->decimalUserFunctions[$name] = Closure::fromCallable($compiler);
+    }
+
+    public function compileDecimal(AbstractNode $node, string $context): string
+    {
+        if ($node instanceof OperatorNode && in_array($node->operator, ['+', '-', '*'], true)) {
+            $left = $this->compileDecimal($node->left, $context);
+            $right = $this->compileDecimal($node->right, $context);
+            return '\MMNewmedia\Schematron\Compiler\XPathDecimal::arithmetic('
+                . $left . ', ' . $right . ', ' . var_export($node->operator, true) . ')';
+        }
+
+        if ($node instanceof FunctionNode) {
+            if ($node->name === 'xs:decimal' && count($node->arguments) === 1) {
+                return $this->compileDecimal($node->arguments[0], $context);
+            }
+            if ($node->name === 'if' && count($node->arguments) === 3) {
+                $condition = $this->compileBoolean($node->arguments[0], $context);
+                $then = $this->compileDecimal($node->arguments[1], $context);
+                $else = $this->compileDecimal($node->arguments[2], $context);
+                return "({$condition} ? {$then} : {$else})";
+            }
+            if (isset($this->decimalUserFunctions[$node->name])) {
+                return ($this->decimalUserFunctions[$node->name])($node->arguments, $context, $this);
+            }
+        }
+
+        $value = $node instanceof LiteralNode && $node->isNumeric
+            ? var_export($node->value, true)
+            : $this->compileValue($node, $context);
+        return '\MMNewmedia\Schematron\Compiler\XPathDecimal::of(' . $value . ')';
+    }
+
+    /**
+     * @param array<string, string> $bindings XPath variable name to PHP expression
+     */
+    public function compileWithVariableBindings(AbstractNode $node, string $context, array $bindings): string
+    {
+        $previousBindings = $this->variableBindings;
+        $this->variableBindings = array_replace($previousBindings, $bindings);
+
+        try {
+            return $this->compileValue($node, $context);
+        } finally {
+            $this->variableBindings = $previousBindings;
+        }
+    }
+
+    /** @param array<string, string> $bindings XPath variable name to PHP expression */
+    public function compileDecimalWithVariableBindings(AbstractNode $node, string $context, array $bindings): string
+    {
+        $previousBindings = $this->variableBindings;
+        $this->variableBindings = array_replace($previousBindings, $bindings);
+        try {
+            return $this->compileDecimal($node, $context);
+        } finally {
+            $this->variableBindings = $previousBindings;
+        }
+    }
+
     protected function compileFunctionArguments(FunctionNode $node, string $context, XPathFunctionInterface $function): array
     {
         $arguments = [];
 
         foreach ($node->arguments as $argumentNode) {
+            if ($argumentNode instanceof AxisNode && $argumentNode->axis === 'self' && $argumentNode->name === null) {
+                $arguments[] = '\\MMNewmedia\\Schematron\\Compiler\\XPathValue::stringValue(' . $context . ')';
+                continue;
+            }
+
+            if (
+                $function instanceof NodeSetAwareFunctionInterface
+                && $argumentNode instanceof VariableNode
+            ) {
+                $arguments[] = $this->compileValue($argumentNode, $context);
+                continue;
+            }
+
             if (
                 $function instanceof NodeSetAwareFunctionInterface
                 && $this->isPathTypeNode($argumentNode)
@@ -520,7 +786,7 @@ final class XPathAstCompiler
                 continue;
             }
 
-            $arguments[] = $this->compile($argumentNode, $context);
+            $arguments[] = $this->compileRaw($argumentNode, $context);
         }
 
         return $arguments;
@@ -548,35 +814,6 @@ final class XPathAstCompiler
             || $node instanceof AxisNode
             || $node instanceof AttributeNode
             || $node instanceof NodeTestNode;
-    }
-
-    /**
-     * True when the AST subtree contains at least one xs:decimal() function call,
-     * indicating the expression operates on decimal values that need rounding to
-     * avoid IEEE 754 floating-point precision drift in == / != comparisons.
-     */
-    private function containsXsDecimal(AbstractNode $node): bool
-    {
-        if ($node instanceof FunctionNode && $node->name === 'xs:decimal') {
-            return true;
-        }
-
-        if ($node instanceof OperatorNode) {
-            return $this->containsXsDecimal($node->left)
-                || $this->containsXsDecimal($node->right);
-        }
-
-        if ($node instanceof PathOperatorNode) {
-            return $this->containsXsDecimal($node->left)
-                || $this->containsXsDecimal($node->right);
-        }
-
-        if ($node instanceof PredicateNode) {
-            return $this->containsXsDecimal($node->path)
-                || $this->containsXsDecimal($node->predicate);
-        }
-
-        return false;
     }
 
     /**
@@ -615,6 +852,10 @@ final class XPathAstCompiler
         }
 
         if ($node instanceof OperatorNode) {
+            if ($node->operator === '|' || $node->operator === 'to' || $this->isBooleanPathComparison($node)) {
+                return false;
+            }
+
             return $this->isNodeSetEvaluablePath($node->left)
                 && $this->isNodeSetEvaluablePath($node->right);
         }
@@ -639,6 +880,17 @@ final class XPathAstCompiler
         }
 
         return false;
+    }
+
+    private function isBooleanPathComparison(OperatorNode $node): bool
+    {
+        if (!in_array($node->operator, ['=', '!='], true)) {
+            return false;
+        }
+        return ($this->isPathTypeNode($node->left) && $node->right instanceof FunctionNode
+                && in_array($node->right->name, ['true', 'false'], true))
+            || ($this->isPathTypeNode($node->right) && $node->left instanceof FunctionNode
+                && in_array($node->left->name, ['true', 'false'], true));
     }
 
     /** @param AbstractNode[] $nodes */
@@ -701,8 +953,20 @@ final class XPathAstCompiler
                     . "\\MMNewmedia\\Schematron\\Compiler\\XPathValue::variable({$name}))";
             }
 
-            $phpName = '$' . $node->name;
+            $phpName = $this->variableBindings[$node->name] ?? XPathVariableName::toPhp($node->name);
             return "\\MMNewmedia\\Schematron\\Compiler\\XPathValue::toSequence({$phpName} ?? null)";
+        }
+
+        if ($node instanceof FunctionNode || $node instanceof ForExpressionNode || $node instanceof SequenceNode) {
+            return "\\MMNewmedia\\Schematron\\Compiler\\XPathValue::toSequence("
+                . $this->compileRaw($node, $context) . ')';
+        }
+
+        if ($node instanceof OperatorNode && $node->operator === '|') {
+            $left = $this->compileNodeSet($node->left, $context);
+            $right = $this->compileNodeSet($node->right, $context);
+            return "\\MMNewmedia\\Schematron\\Compiler\\XPathValue::unionNodes(\\MMNewmedia\\Schematron\\Compiler\\XPathValue::toSequence({$left}), "
+                . "\\MMNewmedia\\Schematron\\Compiler\\XPathValue::toSequence({$right}))";
         }
 
         if ($this->isNodeSetEvaluablePath($node)) {
@@ -717,6 +981,11 @@ final class XPathAstCompiler
         }
 
         if ($node instanceof PathOperatorNode) {
+            if ($node->left instanceof PathNode && $node->left->path === '') {
+                $documentNode = '[$context instanceof \\DOMDocument ? $context : $context->ownerDocument]';
+                return $this->applySteps($node->right, $node->operator, $documentNode);
+            }
+
             return $this->applySteps(
                 $node->right,
                 $node->operator,
@@ -741,6 +1010,14 @@ final class XPathAstCompiler
             return $nodesExpr;
         }
 
+        if ($node instanceof OperatorNode && $node->operator === '|') {
+            return '\MMNewmedia\Schematron\Compiler\XPathValue::unionNodes('
+                . $this->applySteps($node->left, $operator, $nodesExpr)
+                . ', '
+                . $this->applySteps($node->right, $operator, $nodesExpr)
+                . ')';
+        }
+
         if ($this->isNodeSetEvaluablePath($node)) {
             $path = $this->compilePath($node, '');
             $stepPath = $operator === '//' ? ".//{$path}" : $path;
@@ -760,9 +1037,11 @@ final class XPathAstCompiler
                         }
                     } elseif (\$values instanceof \DOMNode) {
                         \$result[] = \$values;
+                    } elseif (is_scalar(\$values)) {
+                        \$result[] = \$values;
                     }
                 }
-                return \$result;
+                return \\MMNewmedia\\Schematron\\Compiler\\XPathValue::pathResult(\$result);
             })(\$xpath, {$nodesExpr})
             PHP;
         }
@@ -783,15 +1062,18 @@ final class XPathAstCompiler
         }
 
         if ($node instanceof FunctionNode || $node instanceof OperatorNode) {
-            $php = $this->compile($node, '$node');
+            $php = $this->compileRaw($node, '$node');
+            $captures = $this->closureCaptures([$node]);
 
             return <<<PHP
-            (function(DOMXPath \$xpath, iterable \$nodes) {
+            (function(DOMXPath \$xpath, iterable \$nodes){$captures} {
                 \$result = [];
                 foreach (\$nodes as \$node) {
-                    \$result[] = ({$php});
+                    foreach (\\MMNewmedia\\Schematron\\Compiler\\XPathValue::sequence([{$php}]) as \$value) {
+                        \$result[] = \$value;
+                    }
                 }
-                return \$result;
+                return \\MMNewmedia\\Schematron\\Compiler\\XPathValue::pathResult(\$result);
             })(\$xpath, {$nodesExpr})
             PHP;
         }
@@ -809,10 +1091,11 @@ final class XPathAstCompiler
      */
     protected function filterPredicate(AbstractNode $predicate, string $nodesExpr): string
     {
-        $php = $this->compile($predicate, '$node');
+        $php = $this->compileBoolean($predicate, '$node');
+        $captures = $this->closureCaptures([$predicate]);
 
         return <<<PHP
-        (function(DOMXPath \$xpath, iterable \$nodes) {
+        (function(DOMXPath \$xpath, iterable \$nodes){$captures} {
             \$result = [];
             foreach (\$nodes as \$node) {
                 if ({$php}) {
@@ -837,16 +1120,19 @@ final class XPathAstCompiler
     {
         $leftNodes = $this->compileNodeSet($left, $context);
 
-        if ($this->isPathTypeNode($argument) && !$this->containsVariableNode($argument)) {
+        if ($argument instanceof AxisNode && $argument->axis === 'self' && $argument->name === null) {
+            $argPhp = '\\MMNewmedia\\Schematron\\Compiler\\XPathValue::stringValue($node)';
+        } elseif ($this->isPathTypeNode($argument) && !$this->containsVariableNode($argument)) {
             $argXpath = $this->compilePath($argument, $context);
             $stepPath = $operator === '//' ? ".//{$argXpath}" : $argXpath;
             $argPhp = "\$xpath->evaluate(\"{$stepPath}\", \$node)";
         } else {
-            $argPhp = $this->compile($argument, '$node');
+            $argPhp = $this->compileRaw($argument, '$node');
         }
+        $captures = $this->closureCaptures([$argument]);
 
         return <<<PHP
-        (function(DOMXPath \$xpath, iterable \$nodes) {
+        (function(DOMXPath \$xpath, iterable \$nodes){$captures} {
             foreach (\$nodes as \$node) {
                 \$value = {$argPhp};
                 if (\$value instanceof \DOMNode) {
@@ -881,11 +1167,11 @@ final class XPathAstCompiler
 
         if ($node instanceof AxisNode) {
             if ($node->axis === 'self') {
-                return '.';
+                return $node->name === null ? '.' : 'self::' . $node->name;
             }
 
             if ($node->axis === 'parent') {
-                return '..';
+                return $node->name === null ? '..' : 'parent::' . $node->name;
             }
             
             return $node->axis . '::' . $node->name;
@@ -900,9 +1186,15 @@ final class XPathAstCompiler
         }
 
         if ($node instanceof LiteralNode) {
-            return is_numeric($node->value) === true  
-                ? $node->value 
-                : "'{$node->value}'";
+            if (!$node->isNumeric) {
+                if (str_contains($node->value, "'")) {
+                    return addcslashes('"' . $node->value . '"', "\\\"\$");
+                }
+
+                return addcslashes("'" . $node->value . "'", "\\\"\$");
+            }
+
+            return $this->compileLiteral($node);
         }
 
         if ($node instanceof OperatorNode) {
@@ -914,6 +1206,11 @@ final class XPathAstCompiler
 
         if ($node instanceof PredicateNode) {
             $base = $this->compilePath($node->path, $context);
+            $base = match ($base) {
+                '.' => 'self::node()',
+                '..' => 'parent::node()',
+                default => $base,
+            };
             $pred = $this->compilePath($node->predicate, $context);
             return "{$base}[{$pred}]";
         }
@@ -935,6 +1232,20 @@ final class XPathAstCompiler
         }
 
         throw new RuntimeException("Cannot convert node to XPath path: " . get_class($node));
+    }
+
+    private function compileLiteral(LiteralNode $node): string
+    {
+        if (!$node->isNumeric) {
+            return var_export($node->value, true);
+        }
+
+        if (preg_match('/^([+-]?)([0-9]+)$/D', $node->value, $matches) === 1) {
+            $digits = ltrim($matches[2], '0');
+            return $matches[1] . ($digits === '' ? '0' : $digits);
+        }
+
+        return $node->value;
     }
 
     /**

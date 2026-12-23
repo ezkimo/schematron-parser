@@ -26,25 +26,6 @@ final class MaxFunction implements NodeSetAwareFunctionInterface
             ));
         }
 
-        $argument = $arguments[0];
-
-        return <<<PHP
-        (function() use ({$context}, \$xpath) {
-            \$nodes = {$argument};
-            \$values = [];
-
-            if (\$nodes instanceof \DOMNodeList) {
-                foreach (\$nodes as \$node) {
-                    \$values[] = (float) \$node->textContent;
-                }
-            } elseif (is_array(\$nodes)) {
-                \$values = array_map('floatval', \$nodes);
-            } elseif (is_scalar(\$nodes)) {
-                \$values = [(float) \$nodes];
-            }
-
-            return count(\$values) > 0 ? max(\$values) : 0.0;
-        })()
-        PHP;
+        return '\MMNewmedia\Schematron\Compiler\XPathValue::aggregate(' . $arguments[0] . ", 'max')";
     }
 }

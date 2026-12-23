@@ -6,7 +6,7 @@ namespace MMNewmedia\Schematron\Compiler\Functions;
 
 use Override;
 
-final class XsDecimalFunction implements XPathFunctionInterface
+final class XsDecimalFunction implements NodeSetAwareFunctionInterface
 {
     #[Override]
     public function supports(string $name): bool
@@ -17,6 +17,6 @@ final class XsDecimalFunction implements XPathFunctionInterface
     #[Override]
     public function compile(array $arguments, string $context): string
     {
-        return sprintf("(float) %s", $arguments[0]);
+        return '\MMNewmedia\Schematron\Compiler\XPathDecimal::of(' . $arguments[0] . ')';
     }
 }

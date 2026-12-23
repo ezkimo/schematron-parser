@@ -29,10 +29,10 @@ final class SubstringAfterFunction implements XPathFunctionInterface
         [ $string, $needle ] = $arguments;
 
         return <<<PHP
-        (function() use (\$xpath, {$context}) {
-            \$pos = strpos({$string}, {$needle});
-            return \$pos === false ? '' : substr({$string}, \$pos + strlen({$needle}));
-        })()
+        (function(\$string, \$needle) {
+            \$pos = strpos(\$string, \$needle);
+            return \$pos === false ? '' : substr(\$string, \$pos + strlen(\$needle));
+        })({$string}, {$needle})
         PHP;
     }
 }

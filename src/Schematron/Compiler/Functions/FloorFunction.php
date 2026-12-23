@@ -26,9 +26,6 @@ final class FloorFunction implements XPathFunctionInterface
             ));
         }
 
-        return sprintf(
-            'floor((float) %s)',
-            $arguments[0]
-        );
+        return '\MMNewmedia\Schematron\Compiler\XPathValue::numericFunction(' . $arguments[0] . ", 'floor')";
     }
 }

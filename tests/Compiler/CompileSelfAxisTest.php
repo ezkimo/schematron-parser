@@ -25,4 +25,19 @@ class CompileSelfAxisTest extends TestCase
             $php
         );
     }
+
+    public function testPredicatesOnAbbreviatedAxesExecute(): void
+    {
+        $document = new \DOMDocument();
+        $document->loadXML('<root mime="application/xml"><child/></root>');
+        $xpath = new \DOMXPath($document);
+        $context = $document->documentElement;
+        $parser = new XPathAstParser(new XPathTokenizer());
+        $compiler = new XPathAstCompiler([]);
+        $self = eval('return ' . $compiler->compileNodeSet($parser->parse(".[@mime = 'application/xml']"), '$context') . ';');
+        $this->assertCount(1, $self);
+        $context = $xpath->query('/root/child')->item(0);
+        $parent = eval('return ' . $compiler->compileNodeSet($parser->parse("..[@mime = 'application/xml']"), '$context') . ';');
+        $this->assertCount(1, $parent);
+    }
 }

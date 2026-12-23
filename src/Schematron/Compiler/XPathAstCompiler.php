@@ -61,6 +61,9 @@ final class XPathAstCompiler
     /** @var array<string, XPathFunctionInterface|null> */
     protected array $resolvedFunctions = [];
 
+    /** @var list<string> Names of variables bound by enclosing quantified/for expressions */
+    private array $boundVariables = [];
+
     /** @param class-string<XPathFunctionInterface>[] $functions */
     public function __construct(
         protected readonly array $functions
@@ -130,6 +133,14 @@ final class XPathAstCompiler
         }
 
         if ($node instanceof VariableNode) {
+            $name = var_export($node->name, true);
+
+            if (in_array($node->name, $this->boundVariables, true)) {
+                return "\MMNewmedia\Schematron\Compiler\XPathValue::stringValue("
+                    . "\MMNewmedia\Schematron\Compiler\XPathValue::variable({$name}))";
+            }
+
+            // Schematron <let> variables are compiled as PHP locals in the rule scope.
             $phpName = '$' . $node->name;
             return "(is_array({$phpName}) ? \MMNewmedia\Schematron\Compiler\XPathValue::stringValue({$phpName}) : ({$phpName} ?? ''))";
         }
@@ -207,29 +218,48 @@ final class XPathAstCompiler
     {
         $sequence = $this->compileSequence($node->in, $context);
         $var = '$' . $node->variable;
-        $satisfies = $this->compile($node->satisfies, $context);
+        $name = var_export($node->variable, true);
+        $previousVariables = $this->boundVariables;
+        $this->boundVariables[] = $node->variable;
+        try {
+            $satisfies = $this->compile($node->satisfies, $context);
+        } finally {
+            $this->boundVariables = $previousVariables;
+        }
+
+        $bind = "\MMNewmedia\Schematron\Compiler\XPathValue::pushVariable({$name}, null);\n"
+            . "    try {\n"
+            . "        ";
 
         if ($node->quantifier === 'every') {
             return "(function() use ({$context}, \$xpath) {\n"
-                . "    {$var} = null;\n"
+                . "    {$bind}"
                 . "    foreach (({$sequence}) as {$var}) {\n"
+                . "        \MMNewmedia\Schematron\Compiler\XPathValue::setVariable({$name}, {$var});\n"
                 . "        if (!({$satisfies})) {\n"
                 . "            return false;\n"
                 . "        }\n"
                 . "    }\n"
-                . "    return true;\n"
+                . "        return true;\n"
+                . "    } finally {\n"
+                . "        \MMNewmedia\Schematron\Compiler\XPathValue::popVariable();\n"
+                . "    }\n"
                 . "})()";
         }
 
         // some
         return "(function() use ({$context}, \$xpath) {\n"
-            . "    {$var} = null;\n"
+            . "    {$bind}"
             . "    foreach (({$sequence}) as {$var}) {\n"
+            . "        \MMNewmedia\Schematron\Compiler\XPathValue::setVariable({$name}, {$var});\n"
             . "        if (({$satisfies})) {\n"
             . "            return true;\n"
             . "        }\n"
             . "    }\n"
-            . "    return false;\n"
+            . "        return false;\n"
+            . "    } finally {\n"
+            . "        \MMNewmedia\Schematron\Compiler\XPathValue::popVariable();\n"
+            . "    }\n"
             . "})()";
     }
 
@@ -237,15 +267,27 @@ final class XPathAstCompiler
     {
         $sequence = $this->compileSequence($node->in, $context);
         $var = '$' . $node->variable;
-        $return = $this->compile($node->return, $context);
+        $name = var_export($node->variable, true);
+        $previousVariables = $this->boundVariables;
+        $this->boundVariables[] = $node->variable;
+        try {
+            $return = $this->compile($node->return, $context);
+        } finally {
+            $this->boundVariables = $previousVariables;
+        }
 
         return "(function() use ({$context}, \$xpath) {\n"
-            . "    {$var} = null;\n"
-            . "    \$__result = [];\n"
-            . "    foreach (({$sequence}) as {$var}) {\n"
-            . "        \$__result[] = ({$return});\n"
+            . "    \MMNewmedia\Schematron\Compiler\XPathValue::pushVariable({$name}, null);\n"
+            . "    try {\n"
+            . "        \$__result = [];\n"
+            . "        foreach (({$sequence}) as {$var}) {\n"
+            . "            \MMNewmedia\Schematron\Compiler\XPathValue::setVariable({$name}, {$var});\n"
+            . "            \$__result[] = ({$return});\n"
+            . "        }\n"
+            . "        return \$__result;\n"
+            . "    } finally {\n"
+            . "        \MMNewmedia\Schematron\Compiler\XPathValue::popVariable();\n"
             . "    }\n"
-            . "    return \$__result;\n"
             . "})()";
     }
 
@@ -390,24 +432,27 @@ final class XPathAstCompiler
 
     protected function compilePathOperator(PathOperatorNode $node, string $context): string
     {
-        $leftXpath = $this->compilePath($node->left, $context);
-
         if ($node->right instanceof FunctionNode) {
-            return $this->compilePathStepFunction($node->right, $node->left, $leftXpath, $node->operator, $context);
+            return $this->compilePathStepFunction($node, $context);
         }
 
         if (!$this->isNodeSetEvaluablePath($node)) {
             return "\MMNewmedia\Schematron\Compiler\XPathValue::stringValue({$this->compileNodeSet($node, $context)})";
         }
 
+        $leftXpath = $this->compilePath($node->left, $context);
         $rightXpath = $this->compilePath($node->right, $context);
         $xpath = "{$leftXpath}{$node->operator}{$rightXpath}";
 
         return "\$xpath->evaluate(\"string({$xpath})\", {$context})";
     }
 
-    protected function compilePathStepFunction(FunctionNode $node, AbstractNode $left, string $leftXpath, string $operator, string $context): string
+    protected function compilePathStepFunction(PathOperatorNode $pathNode, string $context): string
     {
+        /** @var FunctionNode $node */
+        $node = $pathNode->right;
+        $left = $pathNode->left;
+        $operator = $pathNode->operator;
         $function = $this->resolveFunction($node->name);
 
         if ($function !== null) {
@@ -426,6 +471,11 @@ final class XPathAstCompiler
             return $function->compile($phpArgs, $context);
         }
 
+        if ($this->containsVariableNode($pathNode) || !$this->isNodeSetEvaluablePath($pathNode)) {
+            return "\MMNewmedia\Schematron\Compiler\XPathValue::stringValue({$this->compileNodeSet($pathNode, $context)})";
+        }
+
+        $leftXpath = $this->compilePath($left, $context);
         $rightXpath = $this->compilePath($node, $context);
         $xpath = "{$leftXpath}{$operator}{$rightXpath}";
 
@@ -572,6 +622,10 @@ final class XPathAstCompiler
         if ($node instanceof PredicateNode) {
             return $this->isNodeSetEvaluablePath($node->path)
                 && $this->isNodeSetEvaluablePath($node->predicate);
+        }
+
+        if ($node instanceof VariableNode) {
+            return false;
         }
 
         if (
@@ -772,7 +826,7 @@ final class XPathAstCompiler
     {
         $leftNodes = $this->compileNodeSet($left, $context);
 
-        if ($this->isPathTypeNode($argument)) {
+        if ($this->isPathTypeNode($argument) && !$this->containsVariableNode($argument)) {
             $argXpath = $this->compilePath($argument, $context);
             $stepPath = $operator === '//' ? ".//{$argXpath}" : $argXpath;
             $argPhp = "\$xpath->evaluate(\"{$stepPath}\", \$node)";
@@ -870,6 +924,49 @@ final class XPathAstCompiler
         }
 
         throw new RuntimeException("Cannot convert node to XPath path: " . get_class($node));
+    }
+
+    /**
+     * True when the AST subtree references a variable bound by an enclosing
+     * quantified or for expression. Such subtrees must be compiled to PHP instead
+     * of being stringified as XPath path fragments for DOMXPath (which has no
+     * access to bound variable values).
+     */
+    protected function containsVariableNode(AbstractNode $node): bool
+    {
+        if ($node instanceof VariableNode) {
+            return true;
+        }
+
+        if ($node instanceof OperatorNode || $node instanceof PathOperatorNode) {
+            return $this->containsVariableNode($node->left)
+                || $this->containsVariableNode($node->right);
+        }
+
+        if ($node instanceof PredicateNode) {
+            return $this->containsVariableNode($node->path)
+                || $this->containsVariableNode($node->predicate);
+        }
+
+        if ($node instanceof FunctionNode) {
+            foreach ($node->arguments as $argument) {
+                if ($this->containsVariableNode($argument)) {
+                    return true;
+                }
+            }
+        }
+
+        if ($node instanceof QuantifiedNode) {
+            return $this->containsVariableNode($node->in)
+                || $this->containsVariableNode($node->satisfies);
+        }
+
+        if ($node instanceof ForExpressionNode) {
+            return $this->containsVariableNode($node->in)
+                || $this->containsVariableNode($node->return);
+        }
+
+        return false;
     }
 
     protected function resolveFunction(string $name): ?XPathFunctionInterface

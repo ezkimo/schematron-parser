@@ -26,25 +26,6 @@ final class DistinctValuesFunction implements NodeSetAwareFunctionInterface
             ));
         }
 
-        $argument = $arguments[0];
-
-        return <<<PHP
-        (function() use ({$context}, \$xpath) {
-            \$nodes = {$argument};
-            \$values = [];
-
-            if (\$nodes instanceof \DOMNodeList) {
-                foreach (\$nodes as \$node) {
-                    \$values[] = \$node->textContent;
-                }
-            } elseif (is_array(\$nodes)) {
-                \$values = array_values(\$nodes);
-            } elseif (is_scalar(\$nodes)) {
-                \$values = [\$nodes];
-            }
-
-            return array_values(array_unique(\$values));
-        })()
-        PHP;
+        return '\MMNewmedia\Schematron\Compiler\XPathValue::distinctValues(' . $arguments[0] . ')';
     }
 }

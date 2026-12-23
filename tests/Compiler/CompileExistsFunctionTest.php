@@ -14,6 +14,15 @@ use PHPUnit\Framework\TestCase;
 
 class CompileExistsFunctionTest extends TestCase
 {
+    public function testExistsAndEmptyTreatEmptyStringAsAnItem(): void
+    {
+        $parser = new XPathAstParser(new XPathTokenizer());
+        $compiler = new XPathAstCompiler([ExistsFunction::class, EmptyFunction::class]);
+
+        $this->assertTrue(eval('return ' . $compiler->compile($parser->parse("exists('')"), '$context') . ';'));
+        $this->assertFalse(eval('return ' . $compiler->compile($parser->parse("empty('')"), '$context') . ';'));
+    }
+
     public function testExistsWithNonEvaluablePredicateReceivesNodeSet(): void
     {
         $expression = "exists(cac:TaxCategory[upper-case(cbc:ID) = 'VAT']/cbc:ID)";

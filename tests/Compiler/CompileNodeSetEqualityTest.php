@@ -66,14 +66,15 @@ class CompileNodeSetEqualityTest extends TestCase
         );
     }
 
-    public function testLiteralComparisonKeepsStringCompilation(): void
+    public function testLiteralComparisonPreservesNodeSequence(): void
     {
         $php = $this->compiler()->compile(
             $this->parser()->parse("ram:TypeCode = '380'"),
             '$context',
         );
 
-        $this->assertSame('($xpath->evaluate("string(ram:TypeCode)", $context)) == (380)', $php);
+        $this->assertStringContainsString('$xpath->evaluate("ram:TypeCode", $context)', $php);
+        $this->assertStringContainsString("'380'", $php);
     }
 
     public function testNotOperatorDelegatesNestedNodeSetEquality(): void
@@ -84,14 +85,14 @@ class CompileNodeSetEqualityTest extends TestCase
         );
 
         $this->assertSame(
-            '!($xpath->evaluate("(ram:SpecifiedLegalOrganization/ram:ID) = (../ram:SellerTradeParty/ram:SpecifiedLegalOrganization/ram:ID)", $context))',
+            '!(\MMNewmedia\Schematron\Compiler\XPathValue::booleanValue($xpath->evaluate("(ram:SpecifiedLegalOrganization/ram:ID) = (../ram:SellerTradeParty/ram:SpecifiedLegalOrganization/ram:ID)", $context)))',
             $php,
         );
     }
 
     public function testEmptyNodeSetsAreNotEqualWhenEvaluated(): void
     {
-        [$xpath, $payee] = $this->facturXFixture();
+        [$xpath, $payee] = $this->partyFixture();
         $context = $payee;
         $php = $this->fullCompiler()->compile(
             'not(ram:SpecifiedLegalOrganization/ram:ID = ../ram:SellerTradeParty/ram:SpecifiedLegalOrganization/ram:ID)',
@@ -105,7 +106,7 @@ class CompileNodeSetEqualityTest extends TestCase
 
     public function testDifferentNamesAreNotEqualWhenEvaluated(): void
     {
-        [$xpath, $payee] = $this->facturXFixture();
+        [$xpath, $payee] = $this->partyFixture();
         $context = $payee;
         $php = $this->fullCompiler()->compile(
             'ram:Name = ../ram:SellerTradeParty/ram:Name',
@@ -115,6 +116,10 @@ class CompileNodeSetEqualityTest extends TestCase
         $result = eval('return ' . $php . ';');
 
         $this->assertFalse($result);
+        $sellerName = $xpath->query('../ram:SellerTradeParty/ram:Name', $context)->item(0);
+        $this->assertInstanceOf(\DOMNode::class, $sellerName);
+        $sellerName->nodeValue = 'Payee';
+        $this->assertTrue(eval('return ' . $php . ';'));
     }
 
     private function fullCompiler(): ExpressionCompiler
@@ -134,10 +139,15 @@ class CompileNodeSetEqualityTest extends TestCase
     /**
      * @return array{DOMXPath, \DOMNode}
      */
-    private function facturXFixture(): array
+    private function partyFixture(): array
     {
         $document = new DOMDocument();
-        $document->load(dirname(__DIR__) . '/../data/example/factur-x.xml');
+        $document->loadXML(<<<'XML'
+<root xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100">
+    <ram:PayeeTradeParty><ram:Name>Payee</ram:Name></ram:PayeeTradeParty>
+    <ram:SellerTradeParty><ram:Name>Seller</ram:Name></ram:SellerTradeParty>
+</root>
+XML);
 
         $xpath = new DOMXPath($document);
         $xpath->registerNamespace(
@@ -145,6 +155,8 @@ class CompileNodeSetEqualityTest extends TestCase
             'urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100'
         );
 
-        return [$xpath, $xpath->query('//ram:PayeeTradeParty')->item(0)];
+        $payee = $xpath->query('//ram:PayeeTradeParty')->item(0);
+        $this->assertInstanceOf(\DOMNode::class, $payee);
+        return [$xpath, $payee];
     }
 }

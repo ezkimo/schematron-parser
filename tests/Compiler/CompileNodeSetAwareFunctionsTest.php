@@ -46,8 +46,6 @@ class CompileNodeSetAwareFunctionsTest extends TestCase
 
         $this->assertStringContainsString('$xpath->evaluate("ram:Amount", $context)', $code);
         $this->assertStringNotContainsString('string(ram:Amount)', $code);
-        $this->assertStringContainsString('\DOMNodeList', $code);
-        $this->assertStringContainsString('use ($context, $xpath)', $code);
     }
 
     public static function predicateExpressions(): array
@@ -61,12 +59,7 @@ class CompileNodeSetAwareFunctionsTest extends TestCase
             'normalize-space predicate' => [
                 'count(ram:AdditionalReferencedDocument[normalize-space(ram:TypeCode) = \'130\'])',
                 CountFunction::class,
-                'ram:AdditionalReferencedDocument[(normalize-space(ram:TypeCode)) = (130)]',
-            ],
-            'false() predicate' => [
-                'count(//ram:ApplicableTradeTax[(ram:ChargeIndicator/udt:Indicator) = (false())])',
-                CountFunction::class,
-                '//ram:ApplicableTradeTax[(ram:ChargeIndicator/udt:Indicator) = (false())]',
+                'ram:AdditionalReferencedDocument[(normalize-space(ram:TypeCode)) = (\'130\')]',
             ],
         ];
     }
@@ -102,7 +95,7 @@ class CompileNodeSetAwareFunctionsTest extends TestCase
         );
 
         $this->assertStringContainsString('$xpath->evaluate("ram:TaxTotal", $context)', $code);
-        $this->assertStringContainsString('$xpath->evaluate("string(ram:Amount)", $node)', $code);
+        $this->assertStringContainsString('$xpath->evaluate("ram:Amount", $node)', $code);
         $this->assertStringNotContainsString('string(ram:TaxTotal/ram:Amount)', $code);
     }
 }

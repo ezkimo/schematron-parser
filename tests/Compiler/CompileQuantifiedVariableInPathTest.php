@@ -13,7 +13,6 @@ use MMNewmedia\Schematron\Compiler\FunctionLoader;
 use MMNewmedia\Schematron\Compiler\XPathAstCompiler;
 use MMNewmedia\Schematron\Parser\XPathAstParser;
 use PHPUnit\Framework\TestCase;
-use RuntimeException;
 
 /**
  * Regression coverage for issue #20: quantified variables used inside path
@@ -94,6 +93,28 @@ final class CompileQuantifiedVariableInPathTest extends TestCase
         $this->assertTrue($this->evaluate($php, $xpath, $context));
     }
 
+    public function testQuantifiedExpressionCanAppearInSchematronContextPredicate(): void
+    {
+        $document = new DOMDocument();
+        $document->loadXML('<root xmlns:ram="urn:test">'
+            . '<ram:Payment><ram:TypeCode>49</ram:TypeCode></ram:Payment>'
+            . '<ram:Payment><ram:TypeCode>75</ram:TypeCode></ram:Payment>'
+            . '</root>');
+        $xpath = new DOMXPath($document);
+        $xpath->registerNamespace('ram', 'urn:test');
+        $context = $document->documentElement;
+
+        $expression = "//ram:Payment[some \$code in tokenize('49 59', '\\s') satisfies normalize-space(ram:TypeCode) = \$code]";
+        $php = $this->compiler()->compileNodeSet($expression, '$context');
+        $matches = eval('return ' . $php . ';');
+
+        $this->assertIsArray($matches);
+        $this->assertCount(1, $matches);
+        $match = $matches[0];
+        $this->assertInstanceOf(\DOMNode::class, $match);
+        $this->assertSame('49', $match->textContent);
+    }
+
     public function testVariableFrameIsCleanedUpAfterEarlyReturn(): void
     {
         [$xpath, $context] = $this->ublFixture();
@@ -114,14 +135,31 @@ final class CompileQuantifiedVariableInPathTest extends TestCase
         $this->assertNull(\MMNewmedia\Schematron\Compiler\XPathValue::variable('rate'));
     }
 
-    public function testUnsupportedVariableInPathStillFailsLoudly(): void
+    public function testVariableBasedPathCompilesForRuntimeEvaluation(): void
     {
-        $this->expectException(RuntimeException::class);
-
-        $this->compiler()->compile(
+        $php = $this->compiler()->compile(
             "every \$rate in xs:decimal(cbc:Percent) satisfies (count(\$rate/cbc:Missing) = 0)",
             '$context'
         );
+
+        $this->assertNotSame('', $php);
+    }
+
+    public function testQuantifiersAndForExpressionsPreserveNodeSequences(): void
+    {
+        $document = new DOMDocument();
+        $document->loadXML('<root><item><child>0</child></item><item><child>1</child></item></root>');
+        $xpath = new DOMXPath($document);
+        $context = $document->documentElement;
+        $compiler = $this->compiler();
+        foreach ([
+            "every \$v in item/child satisfies \$v" => true,
+            "some \$v in item satisfies '0'" => true,
+            "count(for \$v in item return \$v/child) = 2" => true,
+            "count(for \$v in item return xs:decimal(missing)) = 0" => true,
+        ] as $expression => $expected) {
+            $this->assertSame($expected, $this->evaluate($compiler->compile($expression, '$context'), $xpath, $context), $expression);
+        }
     }
 
     private function compiler(): ExpressionCompiler

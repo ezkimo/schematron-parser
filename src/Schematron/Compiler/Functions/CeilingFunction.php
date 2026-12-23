@@ -26,9 +26,6 @@ final class CeilingFunction implements XPathFunctionInterface
             ));
         }
 
-        return sprintf(
-            'ceil((float) %s)',
-            $arguments[0]
-        );
+        return '\MMNewmedia\Schematron\Compiler\XPathValue::numericFunction(' . $arguments[0] . ", 'ceiling')";
     }
 }

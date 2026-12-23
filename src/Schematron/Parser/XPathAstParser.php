@@ -16,6 +16,7 @@ use MMNewmedia\Schematron\Ast\PathNode;
 use MMNewmedia\Schematron\Ast\PathOperatorNode;
 use MMNewmedia\Schematron\Ast\PredicateNode;
 use MMNewmedia\Schematron\Ast\QuantifiedNode;
+use MMNewmedia\Schematron\Ast\SequenceNode;
 use MMNewmedia\Schematron\Ast\VariableNode;
 use MMNewmedia\Schematron\Ast\XPathTokenizer;
 use RuntimeException;
@@ -211,9 +212,27 @@ class XPathAstParser
 
     protected function parseComparison(array &$tokens): AbstractNode
     {
-        $node = $this->parseAdditive($tokens);
+        $node = $this->parseUnion($tokens);
 
-        while ($this->nextIsComparisonOp($tokens) || $this->nextIsValueComparisonName($tokens)) {
+        while (
+            $this->nextIsCastableAs($tokens)
+            || $this->nextIsCastAs($tokens)
+            || $this->nextIsComparisonOp($tokens)
+            || $this->nextIsValueComparisonName($tokens)
+        ) {
+            if ($this->nextIsCastableAs($tokens) || $this->nextIsCastAs($tokens)) {
+                $castable = $this->nextIsCastableAs($tokens);
+                array_shift($tokens);
+                array_shift($tokens);
+                $type = array_shift($tokens);
+                if (($type['type'] ?? null) !== 'NAME') {
+                    throw new RuntimeException('Expected a type name after cast');
+                }
+
+                $node = new FunctionNode($castable ? 'castable-as:' . $type['value'] : $type['value'], [$node]);
+                continue;
+            }
+
             $op = array_shift($tokens); // =, !=, <, >, <=, >=, le, ge, lt, gt, eq, ne
             $operator = match ($op['value']) {
                 'le' => '<=',
@@ -224,10 +243,33 @@ class XPathAstParser
                 'ne' => '!=',
                 default => $op['value'],
             };
-            $right = $this->parseAdditive($tokens);
+            $right = $this->parseUnion($tokens);
 
             $node = new OperatorNode($operator, $node, $right);
         }
+        return $node;
+    }
+
+    protected function parseUnion(array &$tokens): AbstractNode
+    {
+        $node = $this->parseRange($tokens);
+
+        while (isset($tokens[0]) && $tokens[0]['type'] === 'CHAR' && $tokens[0]['value'] === '|') {
+            array_shift($tokens);
+            $node = new OperatorNode('|', $node, $this->parseRange($tokens));
+        }
+
+        return $node;
+    }
+
+    protected function parseRange(array &$tokens): AbstractNode
+    {
+        $node = $this->parseAdditive($tokens);
+        if (($tokens[0]['type'] ?? null) === 'NAME' && $tokens[0]['value'] === 'to') {
+            array_shift($tokens);
+            return new OperatorNode('to', $node, $this->parseAdditive($tokens));
+        }
+
         return $node;
     }
 
@@ -273,7 +315,7 @@ class XPathAstParser
 
         // Zahlen
         elseif ($token['type'] === 'NUMBER') {
-            $node = new LiteralNode($token['value']);
+            $node = new LiteralNode($token['value'], isNumeric: true);
             return $this->parsePredicates($node, $tokens);
         }
 
@@ -295,26 +337,24 @@ class XPathAstParser
 
         // Gruppierter Ausdruck: (expression), including quantified/for.
         elseif ($token['type'] === 'CHAR' && $token['value'] === '(') {
-            if ($this->nextIsQuantifierKeyword($tokens)) {
-                $node = $this->parseQuantified($tokens);
-                if (!isset($tokens[0]) || $tokens[0]['type'] !== 'CHAR' || $tokens[0]['value'] !== ')') {
-                    throw new RuntimeException("Missing closing parenthesis");
+            $items = [];
+            if (!$this->nextIsCloseParen($tokens)) {
+                $items[] = $this->parseExpression($tokens);
+                while ($this->nextIsComma($tokens)) {
+                    array_shift($tokens);
+                    $items[] = $this->parseExpression($tokens);
                 }
-                array_shift($tokens); // ')'
-                return $this->parsePredicates($node, $tokens);
             }
 
-            $node = $this->parseOr($tokens);
-
-            while (isset($tokens[0]) && !($tokens[0]['type'] === 'CHAR' && $tokens[0]['value'] === ')')) {
-                array_shift($tokens);
-            }
-
-            if (!isset($tokens[0]) || $tokens[0]['type'] !== 'CHAR' || $tokens[0]['value'] !== ')') {
-                throw new RuntimeException("Missing closing parenthesis");
+            if (!$this->nextIsCloseParen($tokens)) {
+                throw new RuntimeException(sprintf(
+                    'Expected closing parenthesis, found: %s',
+                    $tokens[0]['value'] ?? 'end of expression',
+                ));
             }
 
             array_shift($tokens); // ')'
+            $node = count($items) === 1 ? $items[0] : new SequenceNode($items);
             return $this->parsePredicates($node, $tokens);
         }
 
@@ -343,6 +383,12 @@ class XPathAstParser
         // Wildcard path step: *
         elseif ($token['type'] === 'OP' && $token['value'] === '*') {
             $node = new PathNode('*');
+            return $this->parsePredicates($node, $tokens);
+        }
+
+        // XPath 2.0 conditional expression: if (condition) then value else value
+        elseif ($token['type'] === 'NAME' && $token['value'] === 'if') {
+            $node = $this->parseIfThenElse($tokens);
             return $this->parsePredicates($node, $tokens);
         }
 
@@ -397,6 +443,35 @@ class XPathAstParser
         ));
     }
 
+    protected function parseIfThenElse(array &$tokens): FunctionNode
+    {
+        if (!$this->nextIsOpenParen($tokens)) {
+            throw new RuntimeException('Expected "(" after if');
+        }
+        array_shift($tokens);
+
+        $condition = $this->parseExpression($tokens);
+        if (!$this->nextIsCloseParen($tokens)) {
+            throw new RuntimeException('Expected ")" after if condition');
+        }
+        array_shift($tokens);
+
+        $thenToken = array_shift($tokens);
+        if (($thenToken['type'] ?? null) !== 'NAME' || $thenToken['value'] !== 'then') {
+            throw new RuntimeException('Expected "then" in if expression');
+        }
+
+        $then = $this->parseExpression($tokens);
+        $elseToken = array_shift($tokens);
+        if (($elseToken['type'] ?? null) !== 'NAME' || $elseToken['value'] !== 'else') {
+            throw new RuntimeException('Expected "else" in if expression');
+        }
+
+        $else = $this->parseExpression($tokens);
+
+        return new FunctionNode('if', [$condition, $then, $else]);
+    }
+
     protected function parsePath(array &$tokens): AbstractNode
     {
         $node = $this->parsePrimary($tokens);
@@ -422,7 +497,13 @@ class XPathAstParser
             if ($nameToken['type'] !== 'NAME') {
                 throw new RuntimeException("Expected node name after axis::");
             }
-            return new AxisNode($name, $nameToken['value']);
+            $axisNodeName = $nameToken['value'];
+            if ($this->nextIsNodeTest($axisNodeName, $tokens)) {
+                array_shift($tokens);
+                array_shift($tokens);
+                $axisNodeName .= '()';
+            }
+            return new AxisNode($name, $axisNodeName);
         }
 
         // Namespaced wildcard node test: ram:*
@@ -500,6 +581,24 @@ class XPathAstParser
             && in_array($tokens[0]['value'], ['le', 'ge', 'lt', 'gt', 'eq', 'ne'], true);
     }
 
+    protected function nextIsCastableAs(array $tokens): bool
+    {
+        return isset($tokens[0], $tokens[1])
+            && $tokens[0]['type'] === 'NAME'
+            && $tokens[0]['value'] === 'castable'
+            && $tokens[1]['type'] === 'NAME'
+            && $tokens[1]['value'] === 'as';
+    }
+
+    protected function nextIsCastAs(array $tokens): bool
+    {
+        return isset($tokens[0], $tokens[1])
+            && $tokens[0]['type'] === 'NAME'
+            && $tokens[0]['value'] === 'cast'
+            && $tokens[1]['type'] === 'NAME'
+            && $tokens[1]['value'] === 'as';
+    }
+
     protected function nextIsOpenParen(array $tokens): bool
     {
         return isset($tokens[0])
@@ -573,7 +672,9 @@ class XPathAstParser
     {
         while ($this->nextIsPredicateOpen($tokens)) {
             array_shift($tokens); // '['
-            $predicateExpr = $this->parseOr($tokens);
+            $predicateExpr = $this->nextIsQuantifierKeyword($tokens)
+                ? $this->parseExpression($tokens)
+                : $this->parseOr($tokens);
 
             if (!$this->nextIsPredicateClose($tokens)) {
                 throw new RuntimeException("Missing closing ] in predicate");

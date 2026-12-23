@@ -65,6 +65,13 @@ EN 16931 schematron (`upper-case`, `lower-case`, `matches`, `tokenize`, `distinc
 `Compiler/Functions/`. Custom functions implement `XPathFunctionInterface` (or
 `NodeSetAwareFunctionInterface`) and are picked up by `FunctionLoader`.
 
+Decimal literals and `xs:decimal()` values are kept as arbitrary-precision decimals
+internally, including through variables, supported arithmetic, comparisons, and
+numeric aggregation functions. Decimal division is rounded to a finite scale.
+Values already converted to floating point remain subject to floating-point precision.
+The public `XPathAstCompiler::compile()` result converts decimal values to PHP
+floats at the evaluation boundary for backwards compatibility.
+
 The discovered class list is cached per directory/namespace, so repeated `load()` calls do not
 rescan the filesystem. Call `FunctionLoader::clearCache()` if the functions directory changes
 at runtime.
@@ -85,6 +92,16 @@ public static function validate(DOMXPath $xpath, DOMNode $context): bool;
 public static function message(): string;
 public static function context(DOMXPath $xpath, DOMNode $context): iterable; // only when needed
 ```
+
+Relative `sch:include` paths are resolved against the including schema. Schema-,
+pattern-, and rule-level `sch:let` declarations and supported schema-defined
+`xsl:function` declarations are compiled into the generated rules. Schema-level
+variables use the document node as their context.
+
+`validate()` applies XPath effective-boolean-value semantics; `context()` treats relative
+Schematron contexts as match patterns throughout the document and excludes nodes matched
+by preceding rules in the same pattern. Register the schema's
+namespace prefixes on the supplied `DOMXPath` before calling either method.
 
 ### CLI
 

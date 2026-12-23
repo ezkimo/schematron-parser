@@ -29,9 +29,9 @@ final class TokenizeFunction implements XPathFunctionInterface
         [ $subject, $pattern ] = $arguments;
 
         return <<<PHP
-        (function() use ({$context}, \$xpath) {
-            \$subject = (string) {$subject};
-            \$pattern = (string) {$pattern};
+        (function(\$subject, \$pattern) {
+            \$subject = (string) \$subject;
+            \$pattern = (string) \$pattern;
 
             if (\$subject === '') {
                 return [];
@@ -48,7 +48,7 @@ final class TokenizeFunction implements XPathFunctionInterface
             }
 
             return \$result;
-        })()
+        })({$subject}, {$pattern})
         PHP;
     }
 }

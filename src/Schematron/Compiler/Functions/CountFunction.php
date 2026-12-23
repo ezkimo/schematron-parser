@@ -29,15 +29,14 @@ final class CountFunction implements NodeSetAwareFunctionInterface
         $argument = $arguments[0];
 
         return <<<PHP
-        (function() use ({$context}, \$xpath) {
-            \$nodes = {$argument};
+        (function(\$nodes) {
 
             if (\$nodes instanceof \DOMNodeList) {
                 return \$nodes->length;
             }
 
-            return is_array(\$nodes) ? count(\$nodes) : 0;
-        })()
+            return is_array(\$nodes) ? count(\$nodes) : (\$nodes === null ? 0 : 1);
+        })({$argument})
         PHP;
     }
 }

@@ -36,8 +36,6 @@ class CompileSumFunctionTest extends TestCase
         $this->assertNotEmpty($php);
         $this->assertStringContainsString('$xpath->evaluate("ram:Amount", $context)', $php);
         $this->assertStringNotContainsString('string(ram:Amount)', $php);
-        $this->assertStringContainsString('\DOMNodeList', $php);
-        $this->assertStringContainsString('$node->textContent', $php);
     }
 
     /**

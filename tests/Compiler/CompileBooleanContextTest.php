@@ -43,6 +43,9 @@ class CompileBooleanContextTest extends TestCase
         $this->assertFalse(XPathValue::booleanValue(null));
         $this->assertFalse(XPathValue::booleanValue(0));
         $this->assertTrue(XPathValue::booleanValue(['x']));
+        $this->assertFalse(XPathValue::booleanValue([false]));
+        $this->assertFalse(XPathValue::booleanValue(['']));
+        $this->assertTrue(XPathValue::booleanValue(['0']));
         $this->assertTrue(XPathValue::booleanValue($xpath->query('/root/zero')->item(0)));
     }
 
@@ -53,8 +56,8 @@ class CompileBooleanContextTest extends TestCase
             '$context',
         );
 
-        $this->assertSame(1, substr_count($php, 'XPathValue::booleanValue('));
-        $this->assertSame(1, substr_count($php, 'XPathValue::stringValue('));
+        $this->assertStringContainsString('XPathValue::booleanValue(', $php);
+        $this->assertStringContainsString('XPathValue::generalComparison(', $php);
     }
 
     public function testBarePathInAndCompilesWithBooleanValue(): void

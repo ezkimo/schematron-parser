@@ -25,27 +25,6 @@ final class SumFunction implements NodeSetAwareFunctionInterface
             ));
         }
 
-        $argument = $arguments[0];
-
-        return <<<PHP
-        (function() use ({$context}, \$xpath) {
-            \$nodes = {$argument};
-            \$sum = 0.0;
-
-            if (\$nodes instanceof \DOMNodeList) {
-                foreach (\$nodes as \$node) {
-                    \$sum += (float) \$node->textContent;
-                }
-            } elseif (is_array(\$nodes)) {
-                foreach (\$nodes as \$value) {
-                    \$sum += (float) \$value;
-                }
-            } elseif (is_scalar(\$nodes)) {
-                \$sum = (float) \$nodes;
-            }
-
-            return \$sum;
-        })()
-        PHP;
+        return '\MMNewmedia\Schematron\Compiler\XPathValue::aggregate(' . $arguments[0] . ", 'sum')";
     }
 }

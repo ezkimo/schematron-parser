@@ -13,9 +13,10 @@ class IfThenElseFunction implements XPathFunctionInterface
     public function supports(string $name): bool
     {
         $name = trim($name);
-        return str_starts_with($name, 'if ')
-            && str_contains($name, ' then ')
-            && str_contains($name, ' else ');
+        return $name === 'if'
+            || (str_starts_with($name, 'if ')
+                && str_contains($name, ' then ')
+                && str_contains($name, ' else '));
     }
 
     #[Override]

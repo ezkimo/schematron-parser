@@ -26,6 +26,6 @@ class CompileRoundFunctionTest extends TestCase
         $node = $parser->parse('round(5.7)');
         $php = $compiler->compile($node, '$context');
 
-        $this->assertSame('round((float) 5.7)', $php);
+        $this->assertSame(6.0, eval('return ' . $php . ';'));
     }
 }

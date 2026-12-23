@@ -20,8 +20,7 @@ final class LocalNameFunction implements NodeSetAwareFunctionInterface
         $argument = $arguments[0] ?? $context;
 
         return <<<PHP
-        (function() use ({$context}, \$xpath) {
-            \$nodes = {$argument};
+        (function(\$nodes) {
 
             if (\$nodes instanceof \DOMNodeList) {
                 foreach (\$nodes as \$node) {
@@ -45,7 +44,7 @@ final class LocalNameFunction implements NodeSetAwareFunctionInterface
             }
 
             return \$nodes === null ? '' : (string) \$nodes;
-        })()
+        })({$argument})
         PHP;
     }
 }

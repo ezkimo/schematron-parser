@@ -26,30 +26,6 @@ final class AvgFunction implements NodeSetAwareFunctionInterface
             ));
         }
 
-        $argument = $arguments[0];
-
-        return <<<PHP
-        (function() use ({$context}, \$xpath) {
-            \$nodes = {$argument};
-            \$sum = 0.0;
-            \$count = 0;
-
-            if (\$nodes instanceof \DOMNodeList) {
-                foreach (\$nodes as \$node) {
-                    \$sum += (float) \$node->textContent;
-                    \$count++;
-                }
-            } elseif (is_array(\$nodes)) {
-                foreach (\$nodes as \$value) {
-                    \$sum += (float) \$value;
-                    \$count++;
-                }
-            } elseif (is_scalar(\$nodes)) {
-                return (float) \$nodes;
-            }
-
-            return \$count > 0 ? \$sum / \$count : 0.0;
-        })()
-        PHP;
+        return '\MMNewmedia\Schematron\Compiler\XPathValue::aggregate(' . $arguments[0] . ", 'avg')";
     }
 }

@@ -31,7 +31,7 @@ class SubstringFunction implements XPathFunctionInterface
         [$string, $offset, $length] = $arguments;
 
         return $length === null
-            ? sprintf('substr(%s, (int) %s) - 1', $string, $offset)
-            : sprintf('substr(%s, (int) %s - 1, (int) %s)', $string, $offset, $length);
+            ? sprintf('substr(%s, (int) \MMNewmedia\Schematron\Compiler\XPathValue::number(%s) - 1)', $string, $offset)
+            : sprintf('substr(%s, (int) \MMNewmedia\Schematron\Compiler\XPathValue::number(%s) - 1, (int) \MMNewmedia\Schematron\Compiler\XPathValue::number(%s))', $string, $offset, $length);
     }
 }

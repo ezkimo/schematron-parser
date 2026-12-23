@@ -4,6 +4,11 @@ declare(strict_types=1);
 
 namespace MMNewmedia\Schematron\Compiler;
 
+use MMNewmedia\Schematron\Ast\AbstractNode;
+use MMNewmedia\Schematron\Ast\OperatorNode;
+use MMNewmedia\Schematron\Ast\PathNode;
+use MMNewmedia\Schematron\Ast\PathOperatorNode;
+use MMNewmedia\Schematron\Ast\PredicateNode;
 use MMNewmedia\Schematron\Parser\XPathAstParser;
 
 final class ExpressionCompiler
@@ -37,7 +42,7 @@ final class ExpressionCompiler
         $normalizedExpression = $this->normalizer->normalize($expression);
 
         // Stable cache key (hash of the normalized expression)
-        $key = $this->buildCacheKey($normalizedExpression);
+        $key = $this->buildCacheKey($normalizedExpression . '|scalar|' . $context);
 
         // Check PHP code cache
         if (isset($this->phpCache[$key])) {
@@ -68,7 +73,7 @@ final class ExpressionCompiler
     {
         $normalizedExpression = $this->normalizer->normalize($expression);
 
-        $key = $this->buildCacheKey($normalizedExpression . '|nodeset');
+        $key = $this->buildCacheKey($normalizedExpression . '|nodeset|' . $context);
 
         if (isset($this->phpCache[$key])) {
             return $this->phpCache[$key];
@@ -81,6 +86,124 @@ final class ExpressionCompiler
         $php = $this->compiler->compileNodeSet($this->astCache[$key], $context);
 
         return $this->phpCache[$key] = $php;
+    }
+
+    public function compileBoolean(string $expression, string $context): string
+    {
+        $normalizedExpression = $this->normalizer->normalize($expression);
+        $key = $this->buildCacheKey($normalizedExpression . '|boolean|' . $context);
+
+        if (!isset($this->astCache[$key])) {
+            $this->astCache[$key] = $this->parser->parse($normalizedExpression);
+        }
+
+        return $this->phpCache[$key] ??= $this->compiler->compileBoolean($this->astCache[$key], $context);
+    }
+
+    public function compileValue(string $expression, string $context): string
+    {
+        $normalizedExpression = $this->normalizer->normalize($expression);
+        $key = $this->buildCacheKey($normalizedExpression . '|value|' . $context);
+
+        if (!isset($this->astCache[$key])) {
+            $this->astCache[$key] = $this->parser->parse($normalizedExpression);
+        }
+
+        return $this->phpCache[$key] ??= $this->compiler->compileValue($this->astCache[$key], $context);
+    }
+
+    public function compileContext(string $expression, string $context): string
+    {
+        $normalizedExpression = $this->normalizer->normalize($expression);
+        $key = $this->buildCacheKey($normalizedExpression . '|context|' . $context);
+
+        if (!isset($this->astCache[$key])) {
+            $this->astCache[$key] = $this->asMatchPattern($this->parser->parse($normalizedExpression));
+        }
+
+        return $this->phpCache[$key] ??= $this->compiler->compileNodeSet($this->astCache[$key], $context);
+    }
+
+    private function asMatchPattern(AbstractNode $node): AbstractNode
+    {
+        if ($node instanceof OperatorNode && $node->operator === '|') {
+            return new OperatorNode('|', $this->asMatchPattern($node->left), $this->asMatchPattern($node->right));
+        }
+
+        if ($node instanceof PredicateNode && $node->path instanceof OperatorNode && $node->path->operator === '|') {
+            return new PredicateNode($this->asMatchPattern($node->path), $node->predicate);
+        }
+
+        $first = $node;
+        while ($first instanceof PathOperatorNode) {
+            $first = $first->left;
+        }
+
+        if ($first instanceof PathNode && $first->path === '') {
+            return $node;
+        }
+
+        return new PathOperatorNode('//', new PathNode(''), $node);
+    }
+
+    /**
+     * @param callable(list<AbstractNode>, string, XPathAstCompiler): string $compiler
+     */
+    public function registerUserFunction(string $name, callable $compiler): void
+    {
+        $this->compiler->registerUserFunction($name, $compiler);
+        $this->clearCache();
+    }
+
+    public function clearUserFunctions(): void
+    {
+        $this->compiler->clearUserFunctions();
+        $this->clearCache();
+    }
+
+    /** @param callable(list<AbstractNode>, string, XPathAstCompiler): string $compiler */
+    public function registerDecimalUserFunction(string $name, callable $compiler): void
+    {
+        $this->compiler->registerDecimalUserFunction($name, $compiler);
+        $this->clearCache();
+    }
+
+    /**
+     * @param array<string, string> $bindings XPath variable name to PHP expression
+     */
+    public function compileWithVariableBindings(AbstractNode $node, string $context, array $bindings): string
+    {
+        return $this->compiler->compileWithVariableBindings($node, $context, $bindings);
+    }
+
+    /**
+     * @param array<string, string> $bindings XPath variable name to PHP expression
+     */
+    public function compileExpressionWithVariableBindings(
+        string $expression,
+        string $context,
+        array $bindings,
+    ): string {
+        $normalizedExpression = $this->normalizer->normalize($expression);
+        return $this->compileWithVariableBindings(
+            $this->parser->parse($normalizedExpression),
+            $context,
+            $bindings,
+        );
+    }
+
+    /** @param array<string, string> $bindings XPath variable name to PHP expression */
+    public function compileDecimalExpressionWithVariableBindings(
+        string $expression,
+        string $context,
+        array $bindings,
+    ): string {
+        $normalizedExpression = $this->normalizer->normalize($expression);
+        return $this->compiler->compileDecimalWithVariableBindings(
+            $this->parser->parse($normalizedExpression),
+            $context,
+            $bindings,
+        );
     }
 
     /**

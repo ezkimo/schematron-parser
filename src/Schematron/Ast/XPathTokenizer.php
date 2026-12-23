@@ -78,7 +78,7 @@ final class XPathTokenizer
             // Variable $name
             if ($char === '$') {
                 $start = ++$i;
-                while ($i < $length && (ctype_alnum($expression[$i]) || $expression[$i] === '_')) {
+                while ($i < $length && (ctype_alnum($expression[$i]) || $expression[$i] === '_' || $expression[$i] === '-')) {
                     $i++;
                 }
                 $name = substr($expression, $start, $i - $start);
@@ -126,7 +126,8 @@ final class XPathTokenizer
                 $start = $i;
                 while (
                     $i < $length &&
-                    (ctype_alnum($expression[$i]) || $expression[$i] === '_' || $expression[$i] === ':' || $expression[$i] === '-')
+                    (ctype_alnum($expression[$i]) || $expression[$i] === '_' || $expression[$i] === ':' || $expression[$i] === '-') &&
+                    !($expression[$i] === ':' && $i + 1 < $length && $expression[$i + 1] === ':')
                 ) {
                     $i++;
                 }

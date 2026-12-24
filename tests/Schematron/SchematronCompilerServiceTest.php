@@ -67,6 +67,40 @@ class SchematronCompilerServiceTest extends TestCase
         $this->assertStringContainsString('public static function context', $content);
     }
 
+    public function testGeneratedRulesAreReadableAndExecutable(): void
+    {
+        $outputDirectory = $this->outputDirectory('readable-rules');
+        $this->schematronCompilerService($outputDirectory)->compile(
+            __DIR__ . '/../data/schematron/readable-rules.sch',
+            'ReadableRulesTest',
+        );
+
+        $root = dirname(__DIR__, 2);
+        foreach ([
+            [$root . '/vendor/bin/phpcs', '--standard=PSR12', $outputDirectory],
+            [$root . '/vendor/bin/psalm', '--config=' . $root . '/psalm.xml', '--no-cache', '--no-progress', $outputDirectory],
+        ] as $arguments) {
+            $command = implode(' ', array_map(escapeshellarg(...), [PHP_BINARY, ...$arguments]));
+            $output = [];
+            exec($command . ' 2>&1', $output, $status);
+            $this->assertSame(0, $status, implode("\n", $output));
+        }
+
+        $document = new \DOMDocument();
+        $document->loadXML('<root><item>3.0</item><item>other</item></root>');
+        $xpath = new \DOMXPath($document);
+
+        foreach (['SIMPLE', 'SCOPED', 'QUANTIFIED', 'DECIMAL', 'CAPTURES', 'LITERAL', 'BOOLEAN', 'PRECEDENCE', 'FALSE', 'NODES'] as $name) {
+            require_once $outputDirectory . '/' . $name . 'Rule.php';
+            $rule = new \ReflectionClass('ReadableRulesTest\\' . $name . 'Rule');
+            $contexts = $rule->getMethod('context')->invoke(null, $xpath, $document);
+            $this->assertCount($name === 'NODES' ? 2 : 1, $contexts, $name);
+            foreach ($contexts as $context) {
+                $this->assertSame($name !== 'FALSE', $rule->getMethod('validate')->invoke(null, $xpath, $context), $name);
+            }
+        }
+    }
+
     public function testCompilesIncludedGlobalLetsAndSchemaDefinedFunctions(): void
     {
         $sourceDirectory = $this->temporaryDirectory('global-lets-and-functions');

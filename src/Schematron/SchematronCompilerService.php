@@ -9,8 +9,16 @@ use DOMElement;
 use DOMXPath;
 use MMNewmedia\Schematron\Ast\AbstractNode;
 use MMNewmedia\Schematron\Compiler\ExpressionCompiler;
+use MMNewmedia\Schematron\Compiler\RuleNameShortener;
+use MMNewmedia\Schematron\Compiler\RulePrettyPrinter;
 use MMNewmedia\Schematron\Compiler\XPathAstCompiler;
 use MMNewmedia\Schematron\Compiler\XPathVariableName;
+use PhpParser\Error;
+use PhpParser\Node\Name;
+use PhpParser\Node\Stmt;
+use PhpParser\Node\UseItem;
+use PhpParser\NodeTraverser;
+use PhpParser\ParserFactory;
 use RuntimeException;
 use Throwable;
 
@@ -425,6 +433,7 @@ final class SchematronCompilerService
         if ($contextPhp !== null) {
             $contextMethod = <<<PHP
 
+    /** @return iterable<DOMNode> */
     public static function context(DOMXPath \$xpath, DOMNode \$context): iterable
     {
         \$__schemaContext = \$context instanceof \DOMDocument ? \$context : \$context->ownerDocument;
@@ -464,6 +473,29 @@ final class {$className}
     }
 {$contextMethod}}
 PHP;
+
+        try {
+            $statements = (new ParserFactory())->createForHostVersion()->parse($code);
+        } catch (Error $exception) {
+            throw new RuntimeException(sprintf('Failed to generate rule class: %s', $className), previous: $exception);
+        }
+        if ($statements === null) {
+            throw new RuntimeException(sprintf('Failed to generate rule class: %s', $className));
+        }
+
+        $shortener = new RuleNameShortener();
+        $traverser = new NodeTraverser($shortener);
+        $statements = $traverser->traverse($statements);
+        foreach ($statements as $statement) {
+            if ($statement instanceof Stmt\Namespace_) {
+                $imports = [];
+                foreach ($shortener->usedNames() as $name => $_) {
+                    $imports[] = new Stmt\Use_([new UseItem(new Name($name))]);
+                }
+                array_splice($statement->stmts, 0, 0, $imports);
+            }
+        }
+        $code = (new RulePrettyPrinter())->prettyPrintFile($statements) . "\n";
 
         if (file_put_contents($this->outputDirectory . '/' . $className . '.php', $code) === false) {
             throw new RuntimeException(sprintf(

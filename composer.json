@@ -15,10 +15,12 @@
         "ext-dom": "*",
         "ext-mbstring": "*",
         "brick/math": "^0.14",
+        "nikic/php-parser": "^5.10",
         "symfony/console": "^7.3 || ^8.0"
     },
     "require-dev": {
         "phpunit/phpunit": "^13.0",
+        "squizlabs/php_codesniffer": "^4.0.4",
         "vimeo/psalm": "^6.5"
     },
     "autoload": {
@@ -36,7 +38,9 @@
     ],
     "scripts": {
         "test": "phpunit",
-        "psalm": "psalm"
+        "psalm": "psalm",
+        "cs-check": "phpcs --standard=PSR12",
+        "cs-fix": "phpcbf --standard=PSR12"
     },
     "minimum-stability": "dev",
     "prefer-stable": true,

@@ -103,6 +103,9 @@ Schematron contexts as match patterns throughout the document and excludes nodes
 by preceding rules in the same pattern. Register the schema's
 namespace prefixes on the supplied `DOMXPath` before calling either method.
 
+Generated classes are formatted for readability and checked against PSR-12 in the test suite.
+The compiler uses PHP-Parser to format its output; generated classes do not depend on PHP-Parser.
+
 ### CLI
 
 ```bash
@@ -139,6 +142,18 @@ composer psalm
 ```
 
 Psalm runs with `errorLevel="5"` (mirroring the original project configuration).
+
+## Coding standards
+
+The test suite checks representative generated classes with PHP_CodeSniffer and Psalm.
+To check or fix formatting in another generated directory during development:
+
+```bash
+composer cs-check -- /path/to/generated/rules
+composer cs-fix -- /path/to/generated/rules
+```
+
+PHPCS and PHPCBF are development dependencies; rule generation does not invoke them.
 
 ## License
 

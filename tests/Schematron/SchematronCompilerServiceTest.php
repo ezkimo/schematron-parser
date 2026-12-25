@@ -90,11 +90,11 @@ class SchematronCompilerServiceTest extends TestCase
         $document->loadXML('<root><item>3.0</item><item>other</item></root>');
         $xpath = new \DOMXPath($document);
 
-        foreach (['SIMPLE', 'SCOPED', 'QUANTIFIED', 'DECIMAL', 'CAPTURES', 'LITERAL', 'BOOLEAN', 'PRECEDENCE', 'FALSE', 'NODES'] as $name) {
+        foreach (['SIMPLE', 'SCOPED', 'QUANTIFIED', 'DECIMAL', 'CAPTURES', 'LITERAL', 'BOOLEAN', 'PRECEDENCE', 'FALSE', 'NODES', 'NORMALIZE', 'NORMALIZECONTEXT'] as $name) {
             require_once $outputDirectory . '/' . $name . 'Rule.php';
             $rule = new \ReflectionClass('ReadableRulesTest\\' . $name . 'Rule');
             $contexts = $rule->getMethod('context')->invoke(null, $xpath, $document);
-            $this->assertCount($name === 'NODES' ? 2 : 1, $contexts, $name);
+            $this->assertCount(in_array($name, ['NODES', 'NORMALIZECONTEXT'], true) ? 2 : 1, $contexts, $name);
             foreach ($contexts as $context) {
                 $this->assertSame($name !== 'FALSE', $rule->getMethod('validate')->invoke(null, $xpath, $context), $name);
             }

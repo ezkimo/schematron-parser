@@ -37,7 +37,11 @@
             <assert id="BOOLEAN" test="exists(item) and count(item) &gt; 0 and '380' = $codes and $value = $expected">Nested boolean expressions</assert>
             <assert id="PRECEDENCE" test="true() or false() and false()">Boolean precedence</assert>
             <assert id="FALSE" test="false() or true() and false()">False boolean result</assert>
+            <assert id="NORMALIZE" test="normalize-space(item) = '3.0' and normalize-space(missing) = '' and normalize-space('  one  two ') = 'one two'">Whitespace normalization</assert>
         </rule>
-        <rule context="item"><assert id="NODES" test="count(.) = 1">Node context</assert></rule>
+        <rule context="item">
+            <assert id="NODES" test="count(.) = 1">Node context</assert>
+            <assert id="NORMALIZE-CONTEXT" test="normalize-space() = normalize-space(.)">Default normalization context</assert>
+        </rule>
     </pattern>
 </schema>

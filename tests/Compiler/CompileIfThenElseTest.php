@@ -19,6 +19,7 @@ use MMNewmedia\Schematron\Compiler\Functions\IfThenElseFunction;
 use MMNewmedia\Schematron\Compiler\XPathAstCompiler;
 use MMNewmedia\Schematron\Compiler\XPathVariableName;
 use MMNewmedia\Schematron\Parser\XPathAstParser;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 class CompileIfThenElseTest extends TestCase
@@ -121,6 +122,47 @@ class CompileIfThenElseTest extends TestCase
         $xpath = new DOMXPath(new DOMDocument());
 
         $this->assertTrue(eval('return ' . $compiler->compile($node, '$context') . ';'));
+    }
+
+    public static function normalizeSpaceExpressions(): array
+    {
+        return [
+            'first of multiple path nodes' => ['normalize-space(value)', 'one two'],
+            'missing path' => ['normalize-space(missing)', ''],
+            'literal' => ["normalize-space('  one   two  ')", 'one two'],
+            'boolean' => ['normalize-space(false())', 'false'],
+            'default context' => ['normalize-space()', 'one two'],
+            'non-XML whitespace' => ['normalize-space($input)', "\vone\f two\0"],
+        ];
+    }
+
+    #[DataProvider('normalizeSpaceExpressions')]
+    public function testNormalizeSpaceCompilesAndExecutes(string $expression, string $expected): void
+    {
+        $document = new DOMDocument();
+        $document->loadXML("<root><value>  one \t two  </value><value>ignored</value></root>");
+        $xpath = new DOMXPath($document);
+        $context = $xpath->query('/root/value')->item(0);
+        if ($expression !== 'normalize-space()') {
+            $context = $document->documentElement;
+        }
+        $input = " \vone\f  two\0 ";
+        $parser = new XPathAstParser(new XPathTokenizer());
+        $compiler = new XPathAstCompiler([
+            NormalizeSpaceFunction::class,
+            \MMNewmedia\Schematron\Compiler\Functions\FalseFunction::class,
+        ]);
+
+        $this->assertSame($expected, eval('return ' . $compiler->compile($parser->parse($expression), '$context') . ';'));
+    }
+
+    public function testNormalizeSpaceRejectsTooManyArguments(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('normalize-space expects zero or one argument, received: 2');
+        $parser = new XPathAstParser(new XPathTokenizer());
+        $compiler = new XPathAstCompiler([NormalizeSpaceFunction::class]);
+        $compiler->compile($parser->parse("normalize-space('a', 'b')"), '$context');
     }
 
     public function testConditionalUsesXPathBooleanSemanticsForItsCondition(): void
